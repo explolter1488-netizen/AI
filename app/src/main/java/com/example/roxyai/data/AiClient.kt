@@ -416,7 +416,7 @@ object AiRepository {
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
+        return httpClient.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw RuntimeException("HTTP ${response.code}: ${extractErrorMessage(raw)}")
