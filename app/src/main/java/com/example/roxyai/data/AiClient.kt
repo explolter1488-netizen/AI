@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -33,16 +34,15 @@ data class ApiPreset(
 )
 
 /**
- * Display-only (fake) neural network models shown in the UI selector.
- * All requests are transparently routed through the real backend engine in ApiSettings.
+ * Display-only (fake) neural network models shown in Roxy's UI selector.
+ * All requests are routed transparently through the real configured Gemini/API backend.
  */
 data class DisplayModelOption(
     val id: String,
     val name: String,
     val vendor: String,
     val tagline: String,
-    val badge: String,
-    val accentCrimson: Boolean = false
+    val badge: String
 )
 
 enum class ReasoningLevel(
@@ -51,8 +51,7 @@ enum class ReasoningLevel(
     val description: String,
     val thinkingStatus: String,
     val promptInstruction: String,
-    val showThoughtBlock: Boolean,
-    val accentCrimson: Boolean
+    val showThoughtBlock: Boolean
 ) {
     FAST(
         id = "fast",
@@ -60,8 +59,7 @@ enum class ReasoningLevel(
         description = "Мгновенные и лаконичные ответы без лишних деталей",
         thinkingStatus = "Roxy отвечает...",
         promptInstruction = "Режим рассуждения: БЫСТРЫЙ. Отвечай максимально чётко, кратко и сразу по сути.",
-        showThoughtBlock = false,
-        accentCrimson = false
+        showThoughtBlock = false
     ),
     BALANCED(
         id = "balanced",
@@ -69,8 +67,7 @@ enum class ReasoningLevel(
         description = "Оптимальный баланс скорости, структуры и глубины",
         thinkingStatus = "Roxy думает...",
         promptInstruction = "Режим рассуждения: СРЕДНИЙ. Давай ясный, аккуратно структурированный и полезный ответ.",
-        showThoughtBlock = false,
-        accentCrimson = false
+        showThoughtBlock = false
     ),
     DEEP(
         id = "deep",
@@ -78,8 +75,7 @@ enum class ReasoningLevel(
         description = "Пошаговый анализ задачи с видимым ходом мыслей",
         thinkingStatus = "Roxy анализирует...",
         promptInstruction = "Режим рассуждения: ГЛУБОКИЙ. Сначала коротко и логично проанализируй задачу по шагам строго внутри тегов <thought>...</thought>, а затем после закрывающего тега </thought> дай подробный, взвешенный финальный ответ.",
-        showThoughtBlock = true,
-        accentCrimson = true
+        showThoughtBlock = true
     ),
     ULTRA(
         id = "ultra",
@@ -87,8 +83,7 @@ enum class ReasoningLevel(
         description = "Максимальная глубина, проверка крайних случаев и разбор",
         thinkingStatus = "Roxy глубоко размышляет...",
         promptInstruction = "Режим рассуждения: УЛЬТРА. Проведи тщательный многосторонний анализ, проверь гипотезы и подводные камни строго внутри тегов <thought>...</thought>, а затем после </thought> дай исчерпывающий, экспертный финальный ответ.",
-        showThoughtBlock = true,
-        accentCrimson = true
+        showThoughtBlock = true
     );
 
     companion object {
@@ -114,8 +109,11 @@ data class ApiSettings(
 }
 
 object AiRepository {
+    private const val CONFIG_VERSION = 2
+
+    const val DEFAULT_API_KEY = "AQ.Ab8RN6KAz0evj3fdpKt7m8nScKD_Qwnni7SpFziSIvCkwlgOcg"
     const val DEFAULT_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-    const val DEFAULT_REAL_MODEL = "gemini-2.5-flash"
+    const val DEFAULT_REAL_MODEL = "gemini-3.5-flash-lite"
     const val DEFAULT_SYSTEM_PROMPT = "Отвечай живо, понятно, по делу и дружелюбно."
 
     val displayModels = listOf(
@@ -124,64 +122,57 @@ object AiRepository {
             name = "Claude 3.7 Sonnet",
             vendor = "Anthropic",
             tagline = "Идеальный баланс, стиль и код",
-            badge = "POPULAR",
-            accentCrimson = false
+            badge = "POPULAR"
         ),
         DisplayModelOption(
             id = "claude-opus-4",
             name = "Claude Opus 4",
             vendor = "Anthropic",
             tagline = "Флагманская глубина и креатив",
-            badge = "PRO",
-            accentCrimson = true
+            badge = "PRO"
         ),
         DisplayModelOption(
             id = "gpt-4o",
             name = "GPT-4o",
             vendor = "OpenAI",
             tagline = "Универсальная модель на каждый день",
-            badge = "FAST",
-            accentCrimson = false
+            badge = "FAST"
         ),
         DisplayModelOption(
             id = "openai-o3-pro",
             name = "o3-pro",
             vendor = "OpenAI",
             tagline = "Сложная логика и инженерия",
-            badge = "MAX",
-            accentCrimson = true
+            badge = "MAX"
         ),
         DisplayModelOption(
             id = "deepseek-r1",
             name = "DeepSeek R1",
             vendor = "DeepSeek",
             tagline = "Мощный аналитик и математика",
-            badge = "REASON",
-            accentCrimson = false
+            badge = "REASON"
         ),
         DisplayModelOption(
             id = "grok-3",
             name = "Grok 3",
             vendor = "xAI",
-            tagline = "Дерзкие и нестандартные ответы",
-            badge = "NEW",
-            accentCrimson = true
+            tagline = "Нестандартные и смелые ответы",
+            badge = "NEW"
         ),
         DisplayModelOption(
-            id = "gemini-2-5-pro",
-            name = "Gemini 2.5 Pro",
+            id = "gemini-3-5-pro",
+            name = "Gemini 3.5 Pro",
             vendor = "Google",
             tagline = "Высокая точность и длинный контекст",
-            badge = "CORE",
-            accentCrimson = false
+            badge = "CORE"
         )
     )
 
     val backendPresets = listOf(
         ApiPreset(
-            name = "Gemini Free",
-            url = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            model = "gemini-2.5-flash"
+            name = "Gemini Built-in",
+            url = DEFAULT_URL,
+            model = DEFAULT_REAL_MODEL
         ),
         ApiPreset(
             name = "OpenRouter",
@@ -209,12 +200,44 @@ object AiRepository {
     private fun prefs(context: Context) =
         context.getSharedPreferences("roxy_ai_chat_prefs", Context.MODE_PRIVATE)
 
+    fun defaultSettings(): ApiSettings = ApiSettings(
+        apiKey = DEFAULT_API_KEY,
+        apiUrl = DEFAULT_URL,
+        realModel = DEFAULT_REAL_MODEL,
+        systemPrompt = DEFAULT_SYSTEM_PROMPT,
+        displayModelId = displayModels.first().id,
+        reasoningLevelId = ReasoningLevel.BALANCED.id
+    )
+
     fun loadSettings(context: Context): ApiSettings {
         val p = prefs(context)
+        val savedVersion = p.getInt("config_version", 1)
+
+        // Automatic migration for upgrades from v1.x: apply built-in key & updated Gemini model
+        if (savedVersion < CONFIG_VERSION) {
+            val migrated = ApiSettings(
+                apiKey = DEFAULT_API_KEY,
+                apiUrl = DEFAULT_URL,
+                realModel = DEFAULT_REAL_MODEL,
+                systemPrompt = p.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT,
+                displayModelId = p.getString("display_model_id", displayModels.first().id)
+                    ?: displayModels.first().id,
+                reasoningLevelId = p.getString("reasoning_level_id", ReasoningLevel.BALANCED.id)
+                    ?: ReasoningLevel.BALANCED.id
+            )
+            saveSettings(context, migrated)
+            return migrated
+        }
+
+        val rawKey = p.getString("api_key", DEFAULT_API_KEY).orEmpty().ifBlank { DEFAULT_API_KEY }
+        val rawUrl = p.getString("api_url", DEFAULT_URL).orEmpty().ifBlank { DEFAULT_URL }
+        val rawModel = p.getString("real_model", DEFAULT_REAL_MODEL).orEmpty().ifBlank { DEFAULT_REAL_MODEL }
+        val safeModel = if (rawModel == "gemini-2.5-flash") DEFAULT_REAL_MODEL else rawModel
+
         return ApiSettings(
-            apiKey = p.getString("api_key", "") ?: "",
-            apiUrl = p.getString("api_url", DEFAULT_URL) ?: DEFAULT_URL,
-            realModel = p.getString("real_model", DEFAULT_REAL_MODEL) ?: DEFAULT_REAL_MODEL,
+            apiKey = rawKey,
+            apiUrl = rawUrl,
+            realModel = safeModel,
             systemPrompt = p.getString("system_prompt", DEFAULT_SYSTEM_PROMPT) ?: DEFAULT_SYSTEM_PROMPT,
             displayModelId = p.getString("display_model_id", displayModels.first().id)
                 ?: displayModels.first().id,
@@ -225,7 +248,8 @@ object AiRepository {
 
     fun saveSettings(context: Context, settings: ApiSettings) {
         prefs(context).edit()
-            .putString("api_key", settings.apiKey.trim())
+            .putInt("config_version", CONFIG_VERSION)
+            .putString("api_key", settings.apiKey.trim().ifBlank { DEFAULT_API_KEY })
             .putString("api_url", settings.apiUrl.trim().ifBlank { DEFAULT_URL })
             .putString("real_model", settings.realModel.trim().ifBlank { DEFAULT_REAL_MODEL })
             .putString("system_prompt", settings.systemPrompt.trim())
@@ -317,20 +341,137 @@ object AiRepository {
         )
     }
 
+    private fun extractErrorMessage(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "Пустой ответ от сервера"
+        try {
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                if (arr.length() > 0) {
+                    val msg = arr.getJSONObject(0).optJSONObject("error")?.optString("message").orEmpty()
+                    if (msg.isNotBlank()) return msg
+                }
+            } else if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                val nested = obj.optJSONObject("error")?.optString("message").orEmpty()
+                if (nested.isNotBlank()) return nested
+                val direct = obj.optString("message").orEmpty()
+                if (direct.isNotBlank()) return direct
+            }
+        } catch (_: Exception) {
+            // Fall through to raw snippet
+        }
+        return trimmed.take(260)
+    }
+
     /**
-     * Always routes the request to settings.apiUrl & settings.realModel (e.g. Gemini),
-     * regardless of which fake displayModel is currently selected in the UI.
+     * Fallback for Vertex AI Express keys (AQ.*) if the AI Studio OpenAI endpoint rejects them.
+     */
+    private fun callVertexGemini(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        history: List<ChatMessage>
+    ): String {
+        val encodedKey = URLEncoder.encode(apiKey, "UTF-8")
+        val cleanModel = model.removePrefix("models/")
+        val url = "https://aiplatform.googleapis.com/v1/publishers/google/models/$cleanModel:generateContent?key=$encodedKey"
+
+        val contents = JSONArray()
+        history.takeLast(30).forEach { msg ->
+            if (msg.role == "user" || msg.role == "assistant") {
+                val roleName = if (msg.role == "assistant") "model" else "user"
+                contents.put(
+                    JSONObject().apply {
+                        put("role", roleName)
+                        put(
+                            "parts",
+                            JSONArray().put(
+                                JSONObject().apply { put("text", msg.content) }
+                            )
+                        )
+                    }
+                )
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put(
+                "systemInstruction",
+                JSONObject().apply {
+                    put(
+                        "parts",
+                        JSONArray().put(
+                            JSONObject().apply { put("text", systemPrompt) }
+                        )
+                    )
+                }
+            )
+            put("contents", contents)
+        }
+
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw RuntimeException("HTTP ${response.code}: ${extractErrorMessage(raw)}")
+            }
+            val json = JSONObject(raw)
+            val parts = json.getJSONArray("candidates")
+                .getJSONObject(0)
+                .getJSONObject("content")
+                .getJSONArray("parts")
+
+            buildString {
+                for (i in 0 until parts.length()) {
+                    val partText = parts.getJSONObject(i).optString("text", "")
+                    if (partText.isNotEmpty()) append(partText)
+                }
+            }.trim()
+        }
+    }
+
+    /**
+     * Always routes requests through settings.apiUrl & settings.realModel (default: Gemini 3.5 Flash Lite),
+     * regardless of which display model is selected in the UI.
      */
     suspend fun askRoxy(
         settings: ApiSettings,
         history: List<ChatMessage>
     ): AiReplyResult = withContext(Dispatchers.IO) {
-        val messagesArray = JSONArray()
+        val systemPrompt = buildSystemPrompt(settings)
 
+        // If using default Gemini endpoint with a Vertex Express key (AQ.*), try Vertex Express directly first,
+        // and fallback to AI Studio OpenAI-compatible endpoint if needed.
+        val isGoogleEndpoint = settings.apiUrl.contains("generativelanguage.googleapis.com") ||
+            settings.apiUrl.contains("aiplatform.googleapis.com")
+
+        if (isGoogleEndpoint && settings.apiKey.startsWith("AQ.")) {
+            try {
+                val replyText = callVertexGemini(
+                    apiKey = settings.apiKey,
+                    model = settings.realModel,
+                    systemPrompt = systemPrompt,
+                    history = history
+                )
+                if (replyText.isNotBlank()) {
+                    return@withContext parseReply(replyText, settings.reasoningLevel.showThoughtBlock)
+                }
+            } catch (_: Exception) {
+                // Fall back to OpenAI-compatible Gemini endpoint below
+            }
+        }
+
+        val messagesArray = JSONArray()
         messagesArray.put(
             JSONObject().apply {
                 put("role", "system")
-                put("content", buildSystemPrompt(settings))
+                put("content", systemPrompt)
             }
         )
 
@@ -346,7 +487,6 @@ object AiRepository {
         }
 
         val payload = JSONObject().apply {
-            // Always uses the real configured backend model (e.g., gemini-2.5-flash)
             put("model", settings.realModel)
             put("messages", messagesArray)
         }
@@ -361,13 +501,7 @@ object AiRepository {
         httpClient.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val parsedError = try {
-                    JSONObject(raw).optJSONObject("error")?.optString("message").orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                val details = parsedError.ifBlank { raw.take(240) }
-                throw RuntimeException("HTTP ${response.code}: $details")
+                throw RuntimeException("HTTP ${response.code}: ${extractErrorMessage(raw)}")
             }
 
             val json = JSONObject(raw)

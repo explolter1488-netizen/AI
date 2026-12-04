@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,14 +19,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -36,28 +36,50 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.roxyai.data.*
 import com.example.roxyai.ui.components.*
-import com.example.roxyai.ui.theme.LiquidPalette
+import com.example.roxyai.ui.theme.RoxyPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val quickPrompts = listOf(
-    "Привет, Roxy! Чем ты можешь помочь?",
-    "Придумай крутую идею для мобильного приложения",
-    "Объясни квантовую запутанность простыми словами"
+private data class StarterCard(
+    val title: String,
+    val prompt: String,
+    val icon: ImageVector
+)
+
+private val starterCards = listOf(
+    StarterCard(
+        title = "Познакомиться",
+        prompt = "Привет, Roxy! Расскажи, что ты умеешь.",
+        icon = Icons.Rounded.AutoAwesome
+    ),
+    StarterCard(
+        title = "Идея проекта",
+        prompt = "Придумай оригинальную идею для мобильного приложения.",
+        icon = Icons.Rounded.Lightbulb
+    ),
+    StarterCard(
+        title = "Написать код",
+        prompt = "Напиши чистый пример функции на Kotlin для работы со списками.",
+        icon = Icons.Rounded.Code
+    ),
+    StarterCard(
+        title = "Объяснить просто",
+        prompt = "Объясни квантовую физику простыми словами за 5 предложений.",
+        icon = Icons.Rounded.Psychology
+    )
 )
 
 private fun reasoningIcon(level: ReasoningLevel): ImageVector = when (level) {
     ReasoningLevel.FAST -> Icons.Rounded.Bolt
     ReasoningLevel.BALANCED -> Icons.Rounded.AutoAwesome
     ReasoningLevel.DEEP -> Icons.Rounded.Psychology
-    ReasoningLevel.ULTRA -> Icons.Rounded.LocalFireDepartment
+    ReasoningLevel.ULTRA -> Icons.Rounded.Diamond
 }
 
 @Composable
@@ -75,7 +97,7 @@ fun ChatScreen() {
 
     var inputText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(settings.apiKey.isBlank()) }
+    var showSettings by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
 
     fun updateSettings(updated: ApiSettings) {
@@ -92,10 +114,6 @@ fun ChatScreen() {
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
         if (text.isBlank() || isLoading) return
-        if (settings.apiKey.isBlank()) {
-            showSettings = true
-            return
-        }
 
         inputText = ""
         messages.add(ChatMessage(role = "user", content = text))
@@ -121,7 +139,7 @@ fun ChatScreen() {
                 messages.add(
                     ChatMessage(
                         role = "error",
-                        content = "Ошибка подключения: ${e.message ?: "нет ответа от сервера"}"
+                        content = e.message ?: "Нет ответа от сервера"
                     )
                 )
             } finally {
@@ -137,11 +155,12 @@ fun ChatScreen() {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // Live obsidian + violet + crimson liquid aurora canvas
-        LiquidAuroraBackground()
-
-        // Main screen layout
+    // Pure OLED Black root container
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RoxyPalette.PureBlack)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -149,11 +168,9 @@ fun ChatScreen() {
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Floating Liquid Glass Header with Roxy branding & tappable fake model badge
-            RoxyTopBar(
+            // Minimalist Edge-to-Edge OLED Top Header
+            RoxyHeaderBar(
                 displayModel = settings.displayModel,
-                reasoningLevel = settings.reasoningLevel,
-                hasKey = settings.apiKey.isNotBlank(),
                 hasMessages = messages.isNotEmpty(),
                 onOpenModelPicker = { showModelPicker = true },
                 onClear = {
@@ -163,41 +180,39 @@ fun ChatScreen() {
                 onOpenSettings = { showSettings = true }
             )
 
-            // Chat area
+            // Main Chat Content
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
                 if (messages.isEmpty()) {
-                    RoxyEmptyState(
-                        hasKey = settings.apiKey.isNotBlank(),
+                    RoxyWelcomeScreen(
                         displayModel = settings.displayModel,
                         reasoningLevel = settings.reasoningLevel,
-                        onOpenSettings = { showSettings = true },
                         onOpenModelPicker = { showModelPicker = true },
-                        onPromptClick = { prompt -> sendMessage(prompt) }
+                        onPromptClick = { sendMessage(it) }
                     )
                 } else {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(
-                            start = 14.dp,
-                            end = 14.dp,
-                            top = 10.dp,
-                            bottom = 16.dp
+                            start = 16.dp,
+                            end = 16.dp,
+                            top = 14.dp,
+                            bottom = 18.dp
                         ),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(
                             items = messages,
                             key = { it.id }
                         ) { msg ->
-                            AnimatedMessageBubble(
+                            RoxyMessageItem(
                                 message = msg,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = tween<Float>(280),
+                                    fadeInSpec = tween<Float>(260),
                                     placementSpec = spring<IntOffset>(
                                         dampingRatio = Spring.DampingRatioLowBouncy,
                                         stiffness = Spring.StiffnessMediumLow
@@ -207,16 +222,15 @@ fun ChatScreen() {
                         }
 
                         if (isLoading) {
-                            item(key = "typing_indicator") {
+                            item(key = "thinking_indicator") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 2.dp),
                                     horizontalArrangement = Arrangement.Start
                                 ) {
-                                    LiquidTypingIndicator(
-                                        statusText = settings.reasoningLevel.thinkingStatus,
-                                        accentCrimson = settings.reasoningLevel.accentCrimson
+                                    RoxyThinkingIndicator(
+                                        statusText = settings.reasoningLevel.thinkingStatus
                                     )
                                 }
                             }
@@ -225,40 +239,36 @@ fun ChatScreen() {
                 }
             }
 
-            // Quick Liquid Controls Row (Fake Model selector + 1-tap Reasoning Level switcher)
-            RoxyControlStrip(
-                displayModel = settings.displayModel,
-                reasoningLevel = settings.reasoningLevel,
-                onOpenModelPicker = { showModelPicker = true },
-                onCycleReasoning = { cycleReasoningLevel() }
-            )
-
-            // Floating Liquid Glass Input Bar
-            LiquidInputDock(
+            // Unified Modern Composer Dock (Input + Model Pill + Reasoning Pill + Send CTA)
+            RoxyComposerDock(
                 value = inputText,
                 onValueChange = { inputText = it },
+                displayModel = settings.displayModel,
+                reasoningLevel = settings.reasoningLevel,
                 isLoading = isLoading,
+                onOpenModelPicker = { showModelPicker = true },
+                onCycleReasoning = { cycleReasoningLevel() },
                 onSend = { sendMessage(inputText) }
             )
         }
 
-        // Animated Liquid Glass Model & Reasoning Selector Overlay
+        // Slide-up Bottom Sheet: Model & Reasoning Picker
         AnimatedVisibility(
             visible = showModelPicker,
-            enter = fadeIn(tween(220)) + scaleIn(
-                initialScale = 0.92f,
+            enter = fadeIn(tween(200)) + slideInVertically(
+                initialOffsetY = { it / 2 },
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             ),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.94f)
+            exit = fadeOut(tween(160)) + slideOutVertically(targetOffsetY = { it / 2 })
         ) {
-            LiquidModelAndReasoningOverlay(
+            RoxyModelSheet(
                 selectedModelId = settings.displayModelId,
                 selectedReasoning = settings.reasoningLevel,
-                onSelectModel = { modelOption ->
-                    updateSettings(settings.copy(displayModelId = modelOption.id))
+                onSelectModel = { option ->
+                    updateSettings(settings.copy(displayModelId = option.id))
                 },
                 onSelectReasoning = { level ->
                     updateSettings(settings.copy(reasoningLevelId = level.id))
@@ -267,20 +277,28 @@ fun ChatScreen() {
             )
         }
 
-        // Animated Liquid Glass API Settings Overlay
+        // Slide-up Bottom Sheet: API Settings
         AnimatedVisibility(
             visible = showSettings,
-            enter = fadeIn(tween(240)) + scaleIn(
-                initialScale = 0.92f,
+            enter = fadeIn(tween(200)) + slideInVertically(
+                initialOffsetY = { it / 2 },
                 animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioLowBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
                 )
             ),
-            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.94f)
+            exit = fadeOut(tween(160)) + slideOutVertically(targetOffsetY = { it / 2 })
         ) {
-            LiquidSettingsOverlay(
+            RoxySettingsSheet(
                 initialSettings = settings,
+                onResetDefaults = {
+                    val defaults = AiRepository.defaultSettings().copy(
+                        displayModelId = settings.displayModelId,
+                        reasoningLevelId = settings.reasoningLevelId
+                    )
+                    updateSettings(defaults)
+                    showSettings = false
+                },
                 onDismiss = { showSettings = false },
                 onSave = { updated ->
                     updateSettings(updated)
@@ -292,252 +310,133 @@ fun ChatScreen() {
 }
 
 @Composable
-private fun RoxyTopBar(
+private fun RoxyHeaderBar(
     displayModel: DisplayModelOption,
-    reasoningLevel: ReasoningLevel,
-    hasKey: Boolean,
     hasMessages: Boolean,
     onOpenModelPicker: () -> Unit,
     onClear: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    LiquidGlassSurface(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        cornerRadius = 26.dp,
-        animatedSheen = true,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            .background(RoxyPalette.PureBlack)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            // Left: Pure Purple monogram tile + Pure White Roxy title
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable(onClick = onOpenModelPicker)
-                    .padding(end = 6.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onOpenModelPicker
+                    )
             ) {
-                // Glowing liquid orb avatar
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.ElectricPurple,
-                                    LiquidPalette.CrimsonRed
-                                )
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = LiquidPalette.SpecularLavender.copy(alpha = 0.68f),
-                            shape = CircleShape
-                        ),
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(RoxyPalette.PurePurple),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = LiquidPalette.TextPrimary,
-                        modifier = Modifier.size(20.dp)
+                    Text(
+                        text = "R",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black,
+                        color = RoxyPalette.PureWhite
                     )
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Roxy",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = LiquidPalette.TextPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(
-                                    if (reasoningLevel.accentCrimson) {
-                                        LiquidPalette.CrimsonRed.copy(alpha = 0.30f)
-                                    } else {
-                                        LiquidPalette.ElectricPurple.copy(alpha = 0.30f)
-                                    }
-                                )
-                                .border(
-                                    width = 0.8.dp,
-                                    color = if (reasoningLevel.accentCrimson) {
-                                        LiquidPalette.SoftRoseRed.copy(alpha = 0.55f)
-                                    } else {
-                                        LiquidPalette.NeonViolet.copy(alpha = 0.50f)
-                                    },
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = reasoningLevel.title,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (reasoningLevel.accentCrimson) {
-                                    LiquidPalette.SoftRoseRed
-                                } else {
-                                    LiquidPalette.SpecularLavender
-                                }
-                            )
-                        }
-                    }
-
+                    Text(
+                        text = "Roxy",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RoxyPalette.PureWhite,
+                        fontWeight = FontWeight.Bold
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    when {
-                                        !hasKey -> LiquidPalette.NeonRed
-                                        displayModel.accentCrimson -> LiquidPalette.CrimsonRed
-                                        else -> LiquidPalette.NeonViolet
-                                    }
-                                )
+                                .background(RoxyPalette.BrightPurple)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (hasKey) displayModel.name else "Нужен API-ключ",
+                            text = displayModel.name,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (hasKey) LiquidPalette.TextSecondary else LiquidPalette.SoftRoseRed,
+                            color = RoxyPalette.White60,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = "Выбрать модель",
-                            tint = LiquidPalette.TextSecondary,
-                            modifier = Modifier.size(16.dp)
+                            tint = RoxyPalette.White60,
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
             }
 
+            // Right: Clean black glass square icon tiles with crisp white icons
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AnimatedVisibility(
                     visible = hasMessages,
                     enter = fadeIn() + scaleIn(),
                     exit = fadeOut() + scaleOut()
                 ) {
-                    LiquidIconButton(
+                    RoxyIconTile(
                         onClick = onClear,
-                        size = 40.dp
+                        tone = RoxyButtonTone.BLACK,
+                        size = 38.dp
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Очистить чат",
-                            tint = LiquidPalette.SoftRoseRed,
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Новый чат",
+                            tint = RoxyPalette.PureWhite,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                LiquidIconButton(
+                RoxyIconTile(
                     onClick = onOpenSettings,
-                    size = 40.dp,
-                    accentGradient = !hasKey
+                    tone = RoxyButtonTone.BLACK,
+                    size = 38.dp
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Настройки API",
-                        tint = LiquidPalette.TextPrimary,
-                        modifier = Modifier.size(20.dp)
+                        contentDescription = "Настройки",
+                        tint = RoxyPalette.PureWhite,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
+
+        // Crisp hairline divider
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = RoxyPalette.White10
+        )
     }
 }
 
 @Composable
-private fun RoxyControlStrip(
+private fun RoxyWelcomeScreen(
     displayModel: DisplayModelOption,
     reasoningLevel: ReasoningLevel,
-    onOpenModelPicker: () -> Unit,
-    onCycleReasoning: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Model selector liquid pill
-        LiquidChip(
-            onClick = onOpenModelPicker,
-            accentCrimson = displayModel.accentCrimson,
-            shape = RoundedCornerShape(18.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-            modifier = Modifier.weight(1f, fill = false)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
-                contentDescription = null,
-                tint = if (displayModel.accentCrimson) LiquidPalette.SoftRoseRed else LiquidPalette.NeonViolet,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = displayModel.name,
-                style = MaterialTheme.typography.labelMedium,
-                color = LiquidPalette.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(modifier = Modifier.width(3.dp))
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = LiquidPalette.TextSecondary,
-                modifier = Modifier.size(15.dp)
-            )
-        }
-
-        // 1-tap Reasoning Level liquid pill
-        LiquidChip(
-            onClick = onCycleReasoning,
-            selected = reasoningLevel == ReasoningLevel.DEEP || reasoningLevel == ReasoningLevel.ULTRA,
-            accentCrimson = reasoningLevel.accentCrimson,
-            shape = RoundedCornerShape(18.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
-        ) {
-            Icon(
-                imageVector = reasoningIcon(reasoningLevel),
-                contentDescription = null,
-                tint = if (reasoningLevel.accentCrimson) LiquidPalette.TextPrimary else LiquidPalette.NeonViolet,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = "Рассуждение: ${reasoningLevel.title}",
-                style = MaterialTheme.typography.labelMedium,
-                color = LiquidPalette.TextPrimary,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun RoxyEmptyState(
-    hasKey: Boolean,
-    displayModel: DisplayModelOption,
-    reasoningLevel: ReasoningLevel,
-    onOpenSettings: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onPromptClick: (String) -> Unit
 ) {
@@ -545,104 +444,80 @@ private fun RoxyEmptyState(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        LiquidHeroOrb()
+        RoxyCoreEmblem()
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
         Text(
             text = "Roxy",
-            fontSize = 32.sp,
-            fontWeight = FontWeight.Bold,
-            color = LiquidPalette.TextPrimary,
-            letterSpacing = (-0.6).sp
+            style = MaterialTheme.typography.headlineSmall,
+            color = RoxyPalette.PureWhite,
+            fontSize = 32.sp
         )
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
-        Text(
-            text = if (hasKey) {
-                "Активна ${displayModel.name} • режим «${reasoningLevel.title}»"
-            } else {
-                "Добавь API-ключ в настройках, чтобы оживить Roxy."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = LiquidPalette.TextSecondary,
-            textAlign = TextAlign.Center
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        if (!hasKey) {
-            LiquidChip(
-                onClick = onOpenSettings,
-                selected = true,
-                shape = RoundedCornerShape(22.dp)
+        // Separate Black & Purple status badges
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            RoxyPill(
+                onClick = onOpenModelPicker,
+                tone = RoxyButtonTone.BLACK,
+                purpleBorder = true,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Key,
-                    contentDescription = null,
-                    tint = LiquidPalette.TextPrimary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "Подключить API-ключ",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = LiquidPalette.TextPrimary
+                    text = displayModel.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RoxyPalette.PureWhite
                 )
             }
-        } else {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
+
+            RoxyPill(
+                onClick = onOpenModelPicker,
+                tone = RoxyButtonTone.PURPLE,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                quickPrompts.forEach { prompt ->
-                    LiquidChip(
-                        onClick = { onPromptClick(prompt) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = LiquidPalette.NeonViolet,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = prompt,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = LiquidPalette.TextPrimary
+                Icon(
+                    imageVector = reasoningIcon(reasoningLevel),
+                    contentDescription = null,
+                    tint = RoxyPalette.PureWhite,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = reasoningLevel.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RoxyPalette.PureWhite
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(28.dp))
+
+        // Modern 2x2 Editorial Starter Grid
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            starterCards.chunked(2).forEach { rowCards ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    rowCards.forEach { card ->
+                        StarterGridTile(
+                            card = card,
+                            onClick = { onPromptClick(card.prompt) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                LiquidChip(
-                    onClick = onOpenModelPicker,
-                    accentCrimson = true,
-                    shape = RoundedCornerShape(18.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Psychology,
-                        contentDescription = null,
-                        tint = LiquidPalette.SoftRoseRed,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Выбрать модель и уровень рассуждения",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LiquidPalette.TextPrimary
-                    )
                 }
             }
         }
@@ -650,7 +525,79 @@ private fun RoxyEmptyState(
 }
 
 @Composable
-private fun AnimatedMessageBubble(
+private fun StarterGridTile(
+    card: StarterCard,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed = interactionSource.collectIsPressedAsState().value
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "card_scale"
+    )
+
+    RoxyGlassCard(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
+        cornerRadius = 18.dp,
+        fillColor = RoxyPalette.SurfaceBlack,
+        purpleOutline = false,
+        contentPadding = PaddingValues(14.dp)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(RoxyPalette.ElevatedBlack)
+                    .border(1.dp, RoxyPalette.PurePurple, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = card.icon,
+                    contentDescription = null,
+                    tint = RoxyPalette.BrightPurple,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+
+            Text(
+                text = card.title,
+                style = MaterialTheme.typography.titleMedium,
+                color = RoxyPalette.PureWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = card.prompt,
+                style = MaterialTheme.typography.labelMedium,
+                color = RoxyPalette.White60,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun RoxyMessageItem(
     message: ChatMessage,
     modifier: Modifier = Modifier
 ) {
@@ -685,60 +632,45 @@ private fun AnimatedMessageBubble(
             .fillMaxWidth()
             .graphicsLayer {
                 alpha = animProgress.coerceIn(0f, 1f)
-                translationY = (1f - animProgress) * 28f
-                val s = 0.94f + 0.06f * animProgress
-                scaleX = s
-                scaleY = s
+                translationY = (1f - animProgress) * 24f
             },
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
     ) {
         if (isUser) {
-            val bubbleShape = RoundedCornerShape(
-                topStart = 22.dp,
-                topEnd = 22.dp,
-                bottomStart = 22.dp,
+            // Solid Pure Purple user message bubble with Pure White text (zero gradients, zero red)
+            val shape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
                 bottomEnd = 6.dp
             )
             Box(
                 modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(bubbleShape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                LiquidPalette.RoyalPurple.copy(alpha = 0.86f),
-                                LiquidPalette.CrimsonRed.copy(alpha = 0.78f)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                LiquidPalette.SpecularLavender.copy(alpha = 0.68f),
-                                LiquidPalette.SoftRoseRed.copy(alpha = 0.45f)
-                            )
-                        ),
-                        shape = bubbleShape
-                    )
+                    .widthIn(max = 305.dp)
+                    .clip(shape)
+                    .background(RoxyPalette.PurePurple)
+                    .border(1.dp, RoxyPalette.BrightPurple, shape)
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 SelectionContainer {
                     Text(
                         text = message.content,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = LiquidPalette.TextPrimary
+                        color = RoxyPalette.PureWhite
                     )
                 }
             }
         } else {
-            LiquidGlassSurface(
-                modifier = Modifier.widthIn(max = 326.dp),
-                cornerRadius = 22.dp,
-                accentCrimson = isError,
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+            // Roxy or Error card: Pure Black elevated glass card with distinct purple or white border
+            RoxyGlassCard(
+                modifier = Modifier.fillMaxWidth(0.95f),
+                cornerRadius = 20.dp,
+                fillColor = RoxyPalette.SurfaceBlack,
+                purpleOutline = !isError,
+                contentPadding = PaddingValues(16.dp)
             ) {
                 Column {
+                    // Header line
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -748,14 +680,41 @@ private fun AnimatedMessageBubble(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isError) RoxyPalette.PureWhite else RoxyPalette.PurePurple),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isError) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PriorityHigh,
+                                        contentDescription = null,
+                                        tint = RoxyPalette.PureBlack,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                } else {
+                                    Text(
+                                        text = "R",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = RoxyPalette.PureWhite
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
                             Text(
-                                text = if (isError) "ОШИБКА" else "ROXY",
+                                text = if (isError) "ОШИБКА" else "Roxy",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isError) LiquidPalette.NeonRed else LiquidPalette.NeonViolet,
+                                color = RoxyPalette.PureWhite,
                                 fontWeight = FontWeight.Bold
                             )
+
                             if (!isError && message.modelTag.isNotBlank()) {
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
                                 val meta = buildString {
                                     append(message.modelTag)
                                     if (message.reasoningTag.isNotBlank()) {
@@ -765,8 +724,8 @@ private fun AnimatedMessageBubble(
                                 }
                                 Text(
                                     text = meta,
-                                    fontSize = 11.sp,
-                                    color = LiquidPalette.TextMuted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoxyPalette.White60,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -776,9 +735,9 @@ private fun AnimatedMessageBubble(
                         Icon(
                             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = "Копировать",
-                            tint = if (copied) LiquidPalette.NeonViolet else LiquidPalette.TextMuted,
+                            tint = if (copied) RoxyPalette.BrightPurple else RoxyPalette.White60,
                             modifier = Modifier
-                                .size(16.dp)
+                                .size(17.dp)
                                 .clickable {
                                     clipboard.setText(AnnotatedString(message.content))
                                     copied = true
@@ -786,26 +745,17 @@ private fun AnimatedMessageBubble(
                         )
                     }
 
-                    // Collapsible Liquid Glass Reasoning / Thought Block (for Deep & Ultra modes)
+                    // Collapsible Reasoning / Thought block (pure black + purple accent rail + white text)
                     if (!isError && message.thought.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(LiquidPalette.VoidBlack.copy(alpha = 0.45f))
-                                .border(
-                                    width = 0.8.dp,
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            LiquidPalette.CrimsonRed.copy(alpha = 0.45f),
-                                            LiquidPalette.ElectricPurple.copy(alpha = 0.35f)
-                                        )
-                                    ),
-                                    shape = RoundedCornerShape(14.dp)
-                                )
+                                .background(RoxyPalette.PureBlack)
+                                .border(1.dp, RoxyPalette.White16, RoundedCornerShape(14.dp))
                                 .clickable { showThought = !showThought }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -816,14 +766,14 @@ private fun AnimatedMessageBubble(
                                     Icon(
                                         imageVector = Icons.Rounded.Psychology,
                                         contentDescription = null,
-                                        tint = LiquidPalette.SoftRoseRed,
+                                        tint = RoxyPalette.BrightPurple,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
                                         text = "Ход мыслей Roxy",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = LiquidPalette.SoftRoseRed
+                                        color = RoxyPalette.PureWhite
                                     )
                                 }
                                 Icon(
@@ -833,32 +783,44 @@ private fun AnimatedMessageBubble(
                                         Icons.Rounded.KeyboardArrowDown
                                     },
                                     contentDescription = null,
-                                    tint = LiquidPalette.TextSecondary,
+                                    tint = RoxyPalette.White60,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
 
                             AnimatedVisibility(visible = showThought) {
-                                SelectionContainer {
-                                    Text(
-                                        text = message.thought,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontStyle = FontStyle.Italic,
-                                        color = LiquidPalette.TextSecondary,
-                                        modifier = Modifier.padding(top = 8.dp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(2.dp)
+                                            .heightIn(min = 24.dp)
+                                            .background(RoxyPalette.PurePurple)
                                     )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    SelectionContainer {
+                                        Text(
+                                            text = message.thought,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontStyle = FontStyle.Italic,
+                                            color = RoxyPalette.White80
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     SelectionContainer {
                         Text(
                             text = message.content,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (isError) LiquidPalette.SoftRoseRed else LiquidPalette.TextPrimary
+                            color = if (isError) RoxyPalette.White80 else RoxyPalette.PureWhite
                         )
                     }
                 }
@@ -868,36 +830,43 @@ private fun AnimatedMessageBubble(
 }
 
 @Composable
-private fun LiquidInputDock(
+private fun RoxyComposerDock(
     value: String,
     onValueChange: (String) -> Unit,
+    displayModel: DisplayModelOption,
+    reasoningLevel: ReasoningLevel,
     isLoading: Boolean,
+    onOpenModelPicker: () -> Unit,
+    onCycleReasoning: () -> Unit,
     onSend: () -> Unit
 ) {
-    LiquidGlassSurface(
+    val hasText = value.isNotBlank()
+
+    RoxyGlassCard(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        cornerRadius = 28.dp,
-        animatedSheen = true,
-        contentPadding = PaddingValues(start = 18.dp, end = 8.dp, top = 7.dp, bottom = 7.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        cornerRadius = 24.dp,
+        fillColor = RoxyPalette.SurfaceBlack,
+        purpleOutline = hasText,
+        contentPadding = PaddingValues(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Text input line
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 42.dp, max = 120.dp)
-                    .padding(vertical = 9.dp),
+                    .fillMaxWidth()
+                    .heightIn(min = 36.dp, max = 120.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (value.isEmpty()) {
                     Text(
                         text = "Спроси у Roxy...",
                         style = MaterialTheme.typography.bodyLarge,
-                        color = LiquidPalette.TextMuted
+                        color = RoxyPalette.White35
                     )
                 }
 
@@ -906,35 +875,97 @@ private fun LiquidInputDock(
                     onValueChange = onValueChange,
                     modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = LiquidPalette.TextPrimary
+                        color = RoxyPalette.PureWhite
                     ),
-                    cursorBrush = SolidColor(LiquidPalette.NeonRed),
+                    cursorBrush = SolidColor(RoxyPalette.BrightPurple),
                     maxLines = 5
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            val canSend = value.isNotBlank() && !isLoading
-            LiquidIconButton(
-                onClick = onSend,
-                enabled = canSend,
-                accentGradient = canSend,
-                size = 44.dp
+            // Bottom composer toolbar: Model pill + Reasoning pill + High-contrast White Send CTA
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isLoading) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = LiquidPalette.NeonViolet
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = "Отправить",
-                        tint = LiquidPalette.TextPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    RoxyPill(
+                        onClick = onOpenModelPicker,
+                        tone = RoxyButtonTone.BLACK,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = RoxyPalette.BrightPurple,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = displayModel.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RoxyPalette.PureWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val isDeepMode = reasoningLevel == ReasoningLevel.DEEP ||
+                        reasoningLevel == ReasoningLevel.ULTRA
+                    RoxyPill(
+                        onClick = onCycleReasoning,
+                        tone = if (isDeepMode) RoxyButtonTone.PURPLE else RoxyButtonTone.BLACK,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = reasoningIcon(reasoningLevel),
+                            contentDescription = null,
+                            tint = if (isDeepMode) RoxyPalette.PureWhite else RoxyPalette.BrightPurple,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = reasoningLevel.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RoxyPalette.PureWhite,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                val canSend = hasText && !isLoading
+                RoxyIconTile(
+                    onClick = onSend,
+                    enabled = canSend,
+                    tone = when {
+                        isLoading -> RoxyButtonTone.PURPLE
+                        canSend -> RoxyButtonTone.WHITE
+                        else -> RoxyButtonTone.BLACK
+                    },
+                    shape = CircleShape,
+                    size = 40.dp
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = RoxyPalette.PureWhite
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Отправить",
+                            tint = if (canSend) RoxyPalette.PureBlack else RoxyPalette.White35,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
@@ -942,10 +973,10 @@ private fun LiquidInputDock(
 }
 
 /**
- * Liquid Glass Modal Overlay for selecting the (fake) AI model and Reasoning Level.
+ * Modern OLED Bottom Sheet for selecting fake AI models & Reasoning Levels.
  */
 @Composable
-private fun LiquidModelAndReasoningOverlay(
+private fun RoxyModelSheet(
     selectedModelId: String,
     selectedReasoning: ReasoningLevel,
     onSelectModel: (DisplayModelOption) -> Unit,
@@ -955,287 +986,240 @@ private fun LiquidModelAndReasoningOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LiquidPalette.VoidBlack.copy(alpha = 0.80f))
+            .background(RoxyPalette.PureBlack.copy(alpha = 0.78f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss
-            )
-            .padding(horizontal = 16.dp, vertical = 28.dp),
-        contentAlignment = Alignment.Center
+            ),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        LiquidGlassSurface(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.84f)
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(RoxyPalette.SurfaceBlack)
+                .border(
+                    width = 1.dp,
+                    color = RoxyPalette.White16,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
-                ),
-            cornerRadius = 28.dp,
-            animatedSheen = true,
-            contentPadding = PaddingValues(18.dp)
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+            // Drag handle
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(42.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(RoxyPalette.White35)
+            )
+
+            // Sheet title row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column {
+                    Text(
+                        text = "Интеллект Roxy",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RoxyPalette.PureWhite
+                    )
+                    Text(
+                        text = "Модель и уровень рассуждения",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RoxyPalette.White60
+                    )
+                }
+
+                RoxyIconTile(
+                    onClick = onDismiss,
+                    tone = RoxyButtonTone.BLACK,
+                    size = 36.dp
                 ) {
-                    Column {
-                        Text(
-                            text = "Интеллект Roxy",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = LiquidPalette.TextPrimary
-                        )
-                        Text(
-                            text = "Выбери модель и глубину рассуждений",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LiquidPalette.TextSecondary
-                        )
-                    }
-                    LiquidIconButton(onClick = onDismiss, size = 36.dp) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрыть",
-                            tint = LiquidPalette.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Закрыть",
+                        tint = RoxyPalette.PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Reasoning Level 4-option segmented selector
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "УРОВЕНЬ РАССУЖДЕНИЯ",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RoxyPalette.BrightPurple
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RoxyPalette.PureBlack)
+                        .border(1.dp, RoxyPalette.White16, RoundedCornerShape(16.dp))
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ReasoningLevel.entries.forEach { level ->
+                        val isSelected = level == selectedReasoning
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isSelected) RoxyPalette.PurePurple else RoxyPalette.PureBlack
+                                )
+                                .clickable { onSelectReasoning(level) }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = level.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) RoxyPalette.PureWhite else RoxyPalette.White60,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
 
-                // Reasoning Level Selector Section
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "УРОВЕНЬ РАССУЖДЕНИЯ",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = LiquidPalette.SoftRoseRed,
-                        letterSpacing = 0.8.sp
-                    )
+                Text(
+                    text = selectedReasoning.description,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = RoxyPalette.White60
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = RoxyPalette.White10)
+
+            // Fake Models List
+            Text(
+                text = "МОДЕЛЬ НЕЙРОСЕТИ",
+                style = MaterialTheme.typography.labelSmall,
+                color = RoxyPalette.BrightPurple
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AiRepository.displayModels.forEach { option ->
+                    val isSelected = option.id == selectedModelId
+                    val cardShape = RoundedCornerShape(16.dp)
 
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .clip(cardShape)
+                            .background(
+                                if (isSelected) RoxyPalette.ElevatedBlack else RoxyPalette.PureBlack
+                            )
+                            .border(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) RoxyPalette.PurePurple else RoxyPalette.White10,
+                                shape = cardShape
+                            )
+                            .clickable { onSelectModel(option) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        ReasoningLevel.entries.forEach { level ->
-                            val isSelected = level == selectedReasoning
-                            LiquidChip(
-                                onClick = { onSelectReasoning(level) },
-                                selected = isSelected,
-                                accentCrimson = level.accentCrimson,
-                                shape = RoundedCornerShape(16.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
-                            ) {
-                                Icon(
-                                    imageVector = reasoningIcon(level),
-                                    contentDescription = null,
-                                    tint = if (isSelected) {
-                                        LiquidPalette.TextPrimary
-                                    } else if (level.accentCrimson) {
-                                        LiquidPalette.SoftRoseRed
-                                    } else {
-                                        LiquidPalette.NeonViolet
-                                    },
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = level.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LiquidPalette.TextPrimary
+                                    text = option.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = RoxyPalette.PureWhite
                                 )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = selectedReasoning.description,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LiquidPalette.TextSecondary
-                    )
-                }
-
-                HorizontalDivider(
-                    color = LiquidPalette.RoyalPurple.copy(alpha = 0.35f),
-                    thickness = 1.dp
-                )
-
-                // Fake Neural Network Models List
-                Text(
-                    text = "МОДЕЛЬ НЕЙРОСЕТИ",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = LiquidPalette.NeonViolet,
-                    letterSpacing = 0.8.sp
-                )
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AiRepository.displayModels.forEach { option ->
-                        val isSelected = option.id == selectedModelId
-                        val cardShape = RoundedCornerShape(20.dp)
-                        val bg = if (isSelected) {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.ElectricPurple.copy(alpha = 0.42f),
-                                    LiquidPalette.CrimsonRed.copy(alpha = 0.34f),
-                                    LiquidPalette.VoidBlack.copy(alpha = 0.72f)
-                                )
-                            )
-                        } else {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.GlassBaseDark.copy(alpha = 0.70f),
-                                    LiquidPalette.VoidBlack.copy(alpha = 0.78f)
-                                )
-                            )
-                        }
-                        val border = if (isSelected) {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.SpecularLavender.copy(alpha = 0.85f),
-                                    LiquidPalette.NeonRed.copy(alpha = 0.75f)
-                                )
-                            )
-                        } else {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.RoyalPurple.copy(alpha = 0.38f),
-                                    LiquidPalette.CrimsonRed.copy(alpha = 0.22f)
-                                )
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(cardShape)
-                                .background(bg)
-                                .border(
-                                    width = if (isSelected) 1.3.dp else 1.dp,
-                                    brush = border,
-                                    shape = cardShape
-                                )
-                                .clickable { onSelectModel(option) }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = option.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = LiquidPalette.TextPrimary
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(
-                                                if (option.accentCrimson) {
-                                                    LiquidPalette.CrimsonRed.copy(alpha = 0.32f)
-                                                } else {
-                                                    LiquidPalette.ElectricPurple.copy(alpha = 0.32f)
-                                                }
-                                            )
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = option.badge,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (option.accentCrimson) {
-                                                LiquidPalette.SoftRoseRed
-                                            } else {
-                                                LiquidPalette.SpecularLavender
-                                            }
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "${option.vendor} • ${option.tagline}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LiquidPalette.TextSecondary
-                                )
-                            }
-
-                            if (isSelected) {
+                                Spacer(modifier = Modifier.width(8.dp))
                                 Box(
                                     modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
+                                        .clip(RoundedCornerShape(6.dp))
                                         .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    LiquidPalette.ElectricPurple,
-                                                    LiquidPalette.CrimsonRed
-                                                )
-                                            )
-                                        ),
-                                    contentAlignment = Alignment.Center
+                                            if (isSelected) RoxyPalette.PurePurple else RoxyPalette.SubtleBlack
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Выбрано",
-                                        tint = LiquidPalette.TextPrimary,
-                                        modifier = Modifier.size(16.dp)
+                                    Text(
+                                        text = option.badge,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = RoxyPalette.PureWhite
                                     )
                                 }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${option.vendor} • ${option.tagline}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = RoxyPalette.White60
+                            )
+                        }
+
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(RoxyPalette.PureWhite),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Выбрано",
+                                    tint = RoxyPalette.PureBlack,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
                         }
                     }
                 }
+            }
 
-                // Done button
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.ElectricPurple,
-                                    LiquidPalette.CrimsonRed
-                                )
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = LiquidPalette.SpecularLavender.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(18.dp)
-                        )
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Готово",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = LiquidPalette.TextPrimary
-                    )
-                }
+            // High-contrast Pure White CTA button with Pure Black text
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(RoxyPalette.PureWhite)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Готово",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = RoxyPalette.PureBlack,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
 }
 
+/**
+ * Modern OLED Bottom Sheet for API Engine Settings (pre-configured with built-in Gemini key).
+ */
 @Composable
-private fun LiquidSettingsOverlay(
+private fun RoxySettingsSheet(
     initialSettings: ApiSettings,
+    onResetDefaults: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (ApiSettings) -> Unit
 ) {
@@ -1248,153 +1232,173 @@ private fun LiquidSettingsOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(LiquidPalette.VoidBlack.copy(alpha = 0.80f))
+            .background(RoxyPalette.PureBlack.copy(alpha = 0.78f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss
-            )
-            .padding(horizontal = 18.dp, vertical = 32.dp),
-        contentAlignment = Alignment.Center
+            ),
+        contentAlignment = Alignment.BottomCenter
     ) {
-        LiquidGlassSurface(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(RoxyPalette.SurfaceBlack)
+                .border(
+                    width = 1.dp,
+                    color = RoxyPalette.White16,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                )
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
-                ),
-            cornerRadius = 28.dp,
-            animatedSheen = true,
-            contentPadding = PaddingValues(20.dp)
+                )
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(42.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(RoxyPalette.White35)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "Настройки Roxy",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RoxyPalette.PureWhite
+                    )
+                    Text(
+                        text = "API-ключ Gemini уже встроен",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RoxyPalette.BrightPurple
+                    )
+                }
+
+                RoxyIconTile(
+                    onClick = onDismiss,
+                    tone = RoxyButtonTone.BLACK,
+                    size = 36.dp
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Закрыть",
+                        tint = RoxyPalette.PureWhite,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Backend provider presets
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            text = "Настройки Roxy",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = LiquidPalette.TextPrimary
-                        )
-                        Text(
-                            text = "Реальный API-движок (все запросы идут сюда)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LiquidPalette.TextSecondary
-                        )
-                    }
-                    LiquidIconButton(onClick = onDismiss, size = 36.dp) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Закрыть",
-                            tint = LiquidPalette.TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                // Quick backend provider presets
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Пресеты движка",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LiquidPalette.TextSecondary
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AiRepository.backendPresets.forEach { preset ->
-                            val isSelected = apiUrl.trim() == preset.url
-                            LiquidChip(
-                                onClick = {
-                                    apiUrl = preset.url
-                                    realModel = preset.model
-                                },
-                                selected = isSelected,
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                Text(
-                                    text = preset.name,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LiquidPalette.TextPrimary
-                                )
+                AiRepository.backendPresets.forEach { preset ->
+                    val isSelected = apiUrl.trim() == preset.url && realModel.trim() == preset.model
+                    RoxyPill(
+                        onClick = {
+                            apiUrl = preset.url
+                            realModel = preset.model
+                            if (preset.url == AiRepository.DEFAULT_URL) {
+                                apiKey = AiRepository.DEFAULT_API_KEY
                             }
-                        }
+                        },
+                        tone = if (isSelected) RoxyButtonTone.PURPLE else RoxyButtonTone.BLACK,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = preset.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = RoxyPalette.PureWhite
+                        )
                     }
                 }
+            }
 
-                LiquidTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = "API Key",
-                    placeholder = "Вставь ключ (например, с aistudio.google.com)",
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showKey = !showKey }) {
-                            Icon(
-                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = "Показать ключ",
-                                tint = LiquidPalette.NeonViolet
-                            )
-                        }
+            RoxyTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = "API Key",
+                placeholder = "Встроенный ключ Gemini",
+                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showKey = !showKey }) {
+                        Icon(
+                            imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                            contentDescription = "Показать ключ",
+                            tint = RoxyPalette.PureWhite
+                        )
                     }
-                )
+                }
+            )
 
-                LiquidTextField(
-                    value = realModel,
-                    onValueChange = { realModel = it },
-                    label = "Реальная модель API",
-                    placeholder = AiRepository.DEFAULT_REAL_MODEL
-                )
+            RoxyTextField(
+                value = realModel,
+                onValueChange = { realModel = it },
+                label = "Реальная модель API",
+                placeholder = AiRepository.DEFAULT_REAL_MODEL
+            )
 
-                LiquidTextField(
-                    value = apiUrl,
-                    onValueChange = { apiUrl = it },
-                    label = "Endpoint URL",
-                    placeholder = AiRepository.DEFAULT_URL
-                )
+            RoxyTextField(
+                value = apiUrl,
+                onValueChange = { apiUrl = it },
+                label = "Endpoint URL",
+                placeholder = AiRepository.DEFAULT_URL
+            )
 
-                LiquidTextField(
-                    value = systemPrompt,
-                    onValueChange = { systemPrompt = it },
-                    label = "Дополнительный характер Roxy",
-                    placeholder = AiRepository.DEFAULT_SYSTEM_PROMPT,
-                    singleLine = false,
-                    maxLines = 3
-                )
+            RoxyTextField(
+                value = systemPrompt,
+                onValueChange = { systemPrompt = it },
+                label = "Характер Roxy",
+                placeholder = AiRepository.DEFAULT_SYSTEM_PROMPT,
+                singleLine = false,
+                maxLines = 3
+            )
 
-                Spacer(modifier = Modifier.height(4.dp))
+            // Action buttons row: Reset (Black+White) + Save (Pure Purple)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RoxyPalette.PureBlack)
+                        .border(1.dp, RoxyPalette.White16, RoundedCornerShape(16.dp))
+                        .clickable(onClick = onResetDefaults),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Сбросить",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RoxyPalette.PureWhite
+                    )
+                }
 
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    LiquidPalette.ElectricPurple,
-                                    LiquidPalette.CrimsonRed
-                                )
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = LiquidPalette.SpecularLavender.copy(alpha = 0.65f),
-                            shape = RoundedCornerShape(18.dp)
-                        )
+                        .weight(1.4f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(RoxyPalette.PurePurple)
                         .clickable {
                             onSave(
                                 initialSettings.copy(
@@ -1410,7 +1414,8 @@ private fun LiquidSettingsOverlay(
                     Text(
                         text = "Сохранить",
                         style = MaterialTheme.typography.titleMedium,
-                        color = LiquidPalette.TextPrimary
+                        color = RoxyPalette.PureWhite,
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
@@ -1419,7 +1424,7 @@ private fun LiquidSettingsOverlay(
 }
 
 @Composable
-private fun LiquidTextField(
+private fun RoxyTextField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -1439,19 +1444,19 @@ private fun LiquidTextField(
         maxLines = maxLines,
         visualTransformation = visualTransformation,
         trailingIcon = trailingIcon,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = LiquidPalette.NeonRed,
-            unfocusedBorderColor = LiquidPalette.RoyalPurple.copy(alpha = 0.55f),
-            focusedContainerColor = LiquidPalette.VoidBlack.copy(alpha = 0.52f),
-            unfocusedContainerColor = LiquidPalette.VoidBlack.copy(alpha = 0.40f),
-            focusedTextColor = LiquidPalette.TextPrimary,
-            unfocusedTextColor = LiquidPalette.TextPrimary,
-            cursorColor = LiquidPalette.NeonRed,
-            focusedLabelColor = LiquidPalette.SoftRoseRed,
-            unfocusedLabelColor = LiquidPalette.TextSecondary,
-            focusedPlaceholderColor = LiquidPalette.TextMuted,
-            unfocusedPlaceholderColor = LiquidPalette.TextMuted
+            focusedBorderColor = RoxyPalette.PurePurple,
+            unfocusedBorderColor = RoxyPalette.White16,
+            focusedContainerColor = RoxyPalette.PureBlack,
+            unfocusedContainerColor = RoxyPalette.PureBlack,
+            focusedTextColor = RoxyPalette.PureWhite,
+            unfocusedTextColor = RoxyPalette.PureWhite,
+            cursorColor = RoxyPalette.BrightPurple,
+            focusedLabelColor = RoxyPalette.BrightPurple,
+            unfocusedLabelColor = RoxyPalette.White60,
+            focusedPlaceholderColor = RoxyPalette.White35,
+            unfocusedPlaceholderColor = RoxyPalette.White35
         )
     )
 }
