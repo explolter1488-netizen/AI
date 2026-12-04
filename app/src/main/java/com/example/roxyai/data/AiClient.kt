@@ -285,9 +285,7 @@ object AiRepository {
         if (settings.systemPrompt.isNotBlank()) {
             parts.add(settings.systemPrompt)
         }
-        return parts.joinToString("
-
-")
+        return parts.joinToString("\n\n")
     }
 
     private fun parseReply(rawText: String, expectThought: Boolean): AiReplyResult {
@@ -305,9 +303,7 @@ object AiRepository {
             val thoughtText = trimmed.substring(startIdx + startTag.length, endIdx).trim()
             val before = trimmed.substring(0, startIdx).trim()
             val after = trimmed.substring(endIdx + endTag.length).trim()
-            val finalAnswer = listOf(before, after).filter { it.isNotBlank() }.joinToString("
-
-")
+            val finalAnswer = listOf(before, after).filter { it.isNotBlank() }.joinToString("\n\n")
             if (finalAnswer.isNotBlank()) {
                 return AiReplyResult(content = finalAnswer, thought = thoughtText)
             }

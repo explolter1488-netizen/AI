@@ -38,6 +38,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.roxyai.data.*
@@ -196,8 +197,8 @@ fun ChatScreen() {
                             AnimatedMessageBubble(
                                 message = msg,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = tween(280),
-                                    placementSpec = spring(
+                                    fadeInSpec = tween<Float>(280),
+                                    placementSpec = spring<IntOffset>(
                                         dampingRatio = Spring.DampingRatioLowBouncy,
                                         stiffness = Spring.StiffnessMediumLow
                                     )
