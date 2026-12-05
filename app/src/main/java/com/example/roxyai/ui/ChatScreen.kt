@@ -1,5 +1,8 @@
 package com.example.roxyai.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -7,7 +10,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,35 +48,6 @@ import com.example.roxyai.ui.theme.RoxyPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class StarterCard(
-    val title: String,
-    val prompt: String,
-    val icon: ImageVector
-)
-
-private val starterCards = listOf(
-    StarterCard(
-        title = "Познакомиться",
-        prompt = "Привет, Roxy! Расскажи, что ты умеешь.",
-        icon = Icons.Rounded.AutoAwesome
-    ),
-    StarterCard(
-        title = "Идея проекта",
-        prompt = "Придумай оригинальную идею для мобильного приложения.",
-        icon = Icons.Rounded.Lightbulb
-    ),
-    StarterCard(
-        title = "Написать код",
-        prompt = "Напиши чистый пример функции на Kotlin для работы со списками.",
-        icon = Icons.Rounded.Code
-    ),
-    StarterCard(
-        title = "Объяснить просто",
-        prompt = "Объясни квантовую физику простыми словами за 5 предложений.",
-        icon = Icons.Rounded.Psychology
-    )
-)
-
 private fun reasoningIcon(level: ReasoningLevel): ImageVector = when (level) {
     ReasoningLevel.FAST -> Icons.Rounded.Bolt
     ReasoningLevel.BALANCED -> Icons.Rounded.AutoAwesome
@@ -89,16 +62,33 @@ fun ChatScreen() {
     val listState = rememberLazyListState()
 
     var settings by remember { mutableStateOf(AiRepository.loadSettings(context)) }
-    val messages = remember {
-        mutableStateListOf<ChatMessage>().apply {
-            addAll(AiRepository.loadMessages(context))
+    val chats = remember {
+        mutableStateListOf<ChatSession>().apply {
+            addAll(AiRepository.loadChats(context))
         }
     }
+    var activeChatId by remember {
+        val saved = AiRepository.loadActiveChatId(context)
+        val initialId = chats.firstOrNull { it.id == saved }?.id ?: chats.first().id
+        mutableStateOf(initialId)
+    }
+
+    val activeChat = chats.firstOrNull { it.id == activeChatId } ?: chats.first()
+    val messages = activeChat.messages
 
     var inputText by remember { mutableStateOf("") }
+    val pendingAttachments = remember { mutableStateListOf<ChatAttachment>() }
     var isLoading by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
+    var loadingStatus by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(settings.apiKey.isBlank()) }
     var showModelPicker by remember { mutableStateOf(false) }
+    var showMainMenu by remember { mutableStateOf(false) }
+    var showAttachBar by remember { mutableStateOf(false) }
+
+    fun persistChats() {
+        AiRepository.saveChats(context, chats.toList())
+        AiRepository.saveActiveChatId(context, activeChatId)
+    }
 
     fun updateSettings(updated: ApiSettings) {
         settings = updated
@@ -111,32 +101,176 @@ fun ChatScreen() {
         updateSettings(settings.copy(reasoningLevelId = all[nextIndex].id))
     }
 
+    fun createNewChat() {
+        if (isLoading) return
+        if (activeChat.messages.isEmpty()) {
+            showMainMenu = false
+            return
+        }
+        val fresh = ChatSession()
+        chats.add(0, fresh)
+        activeChatId = fresh.id
+        pendingAttachments.clear()
+        inputText = ""
+        showMainMenu = false
+        persistChats()
+    }
+
+    fun selectChat(chatId: String) {
+        if (isLoading) return
+        activeChatId = chatId
+        pendingAttachments.clear()
+        showMainMenu = false
+        AiRepository.saveActiveChatId(context, chatId)
+    }
+
+    fun deleteChat(chatId: String) {
+        if (isLoading) return
+        val index = chats.indexOfFirst { it.id == chatId }
+        if (index == -1) return
+        val removed = chats.removeAt(index)
+        AiRepository.deleteChatAttachmentFiles(removed)
+        if (chats.isEmpty()) {
+            val fresh = ChatSession()
+            chats.add(fresh)
+            activeChatId = fresh.id
+        } else if (activeChatId == chatId) {
+            activeChatId = chats.first().id
+        }
+        persistChats()
+    }
+
+    fun appendMessageToChat(chatId: String, msg: ChatMessage, newTitleIfEmpty: String? = null) {
+        val idx = chats.indexOfFirst { it.id == chatId }
+        if (idx == -1) return
+        val current = chats[idx]
+        val updatedTitle = if (current.messages.isEmpty() && !newTitleIfEmpty.isNullOrBlank()) {
+            newTitleIfEmpty
+        } else {
+            current.title
+        }
+        val updatedSession = current.copy(
+            title = updatedTitle,
+            updatedAt = System.currentTimeMillis(),
+            messages = current.messages + msg
+        )
+        chats.removeAt(idx)
+        chats.add(0, updatedSession)
+        persistChats()
+    }
+
+    fun upsertMessageInChat(chatId: String, msg: ChatMessage, persist: Boolean = false) {
+        val idx = chats.indexOfFirst { it.id == chatId }
+        if (idx == -1) return
+        val current = chats[idx]
+        val existingIdx = current.messages.indexOfFirst { it.id == msg.id }
+        val updatedMessages = if (existingIdx >= 0) {
+            current.messages.toMutableList().apply { set(existingIdx, msg) }
+        } else {
+            current.messages + msg
+        }
+        chats[idx] = current.copy(
+            updatedAt = System.currentTimeMillis(),
+            messages = updatedMessages
+        )
+        if (persist) persistChats()
+    }
+
+    fun handlePickedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        showAttachBar = false
+        scope.launch {
+            uris.forEach { uri ->
+                val imported = AiRepository.importAttachment(context, uri)
+                if (imported != null) {
+                    pendingAttachments.add(imported)
+                }
+            }
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents()
+    ) { uris ->
+        handlePickedUris(uris)
+    }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        handlePickedUris(uris)
+    }
+
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isBlank() || isLoading) return
+        val attached = pendingAttachments.toList()
+        if ((text.isBlank() && attached.isEmpty()) || isLoading) return
+        if (settings.apiKey.isBlank()) {
+            showSettings = true
+            return
+        }
+
+        val targetChatId = activeChat.id
+        val activeSettings = settings
+        val activeModel = activeSettings.displayModel
 
         inputText = ""
-        messages.add(ChatMessage(role = "user", content = text))
-        AiRepository.saveMessages(context, messages)
-        val snapshot = messages.toList()
-        val activeSettings = settings
+        pendingAttachments.clear()
+        showAttachBar = false
+
+        val userMsg = ChatMessage(
+            role = "user",
+            content = text,
+            attachments = attached
+        )
+        val autoTitle = AiRepository.generateChatTitle(text, attached)
+        appendMessageToChat(targetChatId, userMsg, newTitleIfEmpty = autoTitle)
+
+        val snapshot = chats.firstOrNull { it.id == targetChatId }?.messages.orEmpty()
+        val streamingMsgId = java.util.UUID.randomUUID().toString()
         isLoading = true
+        loadingStatus = "${activeModel.shortName} ${activeSettings.reasoningLevel.statusVerb}"
 
         scope.launch {
             try {
-                val result = AiRepository.askRoxy(activeSettings, snapshot)
-                messages.add(
-                    ChatMessage(
-                        role = "assistant",
-                        content = result.content,
-                        thought = result.thought,
-                        modelTag = activeSettings.displayModel.name,
-                        reasoningTag = activeSettings.reasoningLevel.title
-                    )
+                val finalResult = AiRepository.streamAi(
+                    settings = activeSettings,
+                    history = snapshot,
+                    onStatusUpdate = { status -> loadingStatus = status },
+                    onPartial = { partial ->
+                        if (partial.content.isNotBlank() || partial.thought.isNotBlank()) {
+                            upsertMessageInChat(
+                                targetChatId,
+                                ChatMessage(
+                                    id = streamingMsgId,
+                                    role = "assistant",
+                                    content = partial.content,
+                                    thought = partial.thought,
+                                    modelTag = activeModel.name,
+                                    modelInitial = activeModel.initial,
+                                    reasoningTag = activeSettings.reasoningLevel.title
+                                ),
+                                persist = false
+                            )
+                        }
+                    }
                 )
-                AiRepository.saveMessages(context, messages)
+                upsertMessageInChat(
+                    targetChatId,
+                    ChatMessage(
+                        id = streamingMsgId,
+                        role = "assistant",
+                        content = finalResult.content.ifBlank { "..." },
+                        thought = finalResult.thought,
+                        modelTag = activeModel.name,
+                        modelInitial = activeModel.initial,
+                        reasoningTag = activeSettings.reasoningLevel.title
+                    ),
+                    persist = true
+                )
             } catch (e: Exception) {
-                messages.add(
+                appendMessageToChat(
+                    targetChatId,
                     ChatMessage(
                         role = "error",
                         content = e.message ?: "Нет ответа от сервера"
@@ -144,23 +278,22 @@ fun ChatScreen() {
                 )
             } finally {
                 isLoading = false
+                loadingStatus = ""
             }
         }
     }
 
-    LaunchedEffect(messages.size, isLoading) {
+    LaunchedEffect(activeChatId, messages.size, messages.lastOrNull()?.content?.length, isLoading) {
         val targetIndex = messages.size + if (isLoading) 1 else 0
         if (targetIndex > 0) {
-            listState.animateScrollToItem(targetIndex - 1)
+            listState.scrollToItem(targetIndex - 1)
         }
     }
 
-    // Pure OLED Black root container
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(RoxyPalette.PureBlack)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Pure OLED black with subtle bottom purple ambient glow
+        RoxyAmbientBackdrop()
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -168,31 +301,38 @@ fun ChatScreen() {
                 .navigationBarsPadding()
                 .imePadding()
         ) {
-            // Minimalist Edge-to-Edge OLED Top Header
-            RoxyHeaderBar(
+            // Minimalist Top Bar matching reference (33995.jpg)
+            MinimalTopBar(
                 displayModel = settings.displayModel,
-                hasMessages = messages.isNotEmpty(),
+                onOpenMenu = { showMainMenu = true },
                 onOpenModelPicker = { showModelPicker = true },
-                onClear = {
-                    messages.clear()
-                    AiRepository.saveMessages(context, emptyList())
-                },
+                onNewChat = { createNewChat() },
                 onOpenSettings = { showSettings = true }
             )
 
-            // Main Chat Content
+            // Main Chat / Welcome Area
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) {
                 if (messages.isEmpty()) {
-                    RoxyWelcomeScreen(
-                        displayModel = settings.displayModel,
-                        reasoningLevel = settings.reasoningLevel,
-                        onOpenModelPicker = { showModelPicker = true },
-                        onPromptClick = { sendMessage(it) }
-                    )
+                    // Clean centered welcome matching 33995.jpg
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        RoxySparkleEmblem()
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = "Есть новые идеи?",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = RoxyPalette.PureWhite
+                        )
+                    }
                 } else {
                     LazyColumn(
                         state = listState,
@@ -200,7 +340,7 @@ fun ChatScreen() {
                         contentPadding = PaddingValues(
                             start = 16.dp,
                             end = 16.dp,
-                            top = 14.dp,
+                            top = 12.dp,
                             bottom = 18.dp
                         ),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -212,7 +352,7 @@ fun ChatScreen() {
                             RoxyMessageItem(
                                 message = msg,
                                 modifier = Modifier.animateItem(
-                                    fadeInSpec = tween<Float>(260),
+                                    fadeInSpec = tween<Float>(220),
                                     placementSpec = spring<IntOffset>(
                                         dampingRatio = Spring.DampingRatioLowBouncy,
                                         stiffness = Spring.StiffnessMediumLow
@@ -221,7 +361,7 @@ fun ChatScreen() {
                             )
                         }
 
-                        if (isLoading) {
+                        if (isLoading && (messages.lastOrNull()?.role != "assistant" || messages.lastOrNull()?.content.isNullOrBlank())) {
                             item(key = "thinking_indicator") {
                                 Row(
                                     modifier = Modifier
@@ -230,7 +370,9 @@ fun ChatScreen() {
                                     horizontalArrangement = Arrangement.Start
                                 ) {
                                     RoxyThinkingIndicator(
-                                        statusText = settings.reasoningLevel.thinkingStatus
+                                        statusText = loadingStatus.ifBlank {
+                                            "${settings.displayModel.shortName} ${settings.reasoningLevel.statusVerb}"
+                                        }
                                     )
                                 }
                             }
@@ -239,16 +381,59 @@ fun ChatScreen() {
                 }
             }
 
-            // Unified Modern Composer Dock (Input + Model Pill + Reasoning Pill + Send CTA)
-            RoxyComposerDock(
+            // Mode Tabs above input bar ("Чат" / "Задача" matching 33995.jpg)
+            ModeSelectorRow(
+                selectedMode = settings.workMode,
+                onSelectMode = { mode ->
+                    updateSettings(settings.copy(workModeId = mode.id))
+                }
+            )
+
+            // Sleek Rounded Pill Input Bar matching 33995.jpg
+            MinimalInputBar(
                 value = inputText,
                 onValueChange = { inputText = it },
-                displayModel = settings.displayModel,
+                attachments = pendingAttachments,
+                onRemoveAttachment = { att -> pendingAttachments.remove(att) },
+                showAttachBar = showAttachBar,
+                onToggleAttachBar = { showAttachBar = !showAttachBar },
+                onPickPhotos = { photoPickerLauncher.launch("image/*") },
+                onPickFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                 reasoningLevel = settings.reasoningLevel,
                 isLoading = isLoading,
-                onOpenModelPicker = { showModelPicker = true },
                 onCycleReasoning = { cycleReasoningLevel() },
                 onSend = { sendMessage(inputText) }
+            )
+        }
+
+        // Full-Screen Dark Menu matching 33994.jpg
+        AnimatedVisibility(
+            visible = showMainMenu,
+            enter = fadeIn(tween(180)) + slideInHorizontally(
+                initialOffsetX = { -it },
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ),
+            exit = fadeOut(tween(150)) + slideOutHorizontally(targetOffsetX = { -it })
+        ) {
+            FullScreenRoxyMenu(
+                chats = chats,
+                activeChatId = activeChat.id,
+                activeModel = settings.displayModel,
+                onNewChat = { createNewChat() },
+                onSelectChat = { selectChat(it) },
+                onDeleteChat = { deleteChat(it) },
+                onOpenModels = {
+                    showMainMenu = false
+                    showModelPicker = true
+                },
+                onOpenSettings = {
+                    showMainMenu = false
+                    showSettings = true
+                },
+                onDismiss = { showMainMenu = false }
             )
         }
 
@@ -291,12 +476,13 @@ fun ChatScreen() {
         ) {
             RoxySettingsSheet(
                 initialSettings = settings,
-                onResetDefaults = {
-                    val defaults = AiRepository.defaultSettings().copy(
-                        displayModelId = settings.displayModelId,
-                        reasoningLevelId = settings.reasoningLevelId
+                onResetEngineOnly = {
+                    updateSettings(
+                        settings.copy(
+                            apiUrl = AiRepository.DEFAULT_URL,
+                            realModel = AiRepository.DEFAULT_REAL_MODEL
+                        )
                     )
-                    updateSettings(defaults)
                     showSettings = false
                 },
                 onDismiss = { showSettings = false },
@@ -309,290 +495,648 @@ fun ChatScreen() {
     }
 }
 
+/**
+ * Clean minimal top bar matching 33995.jpg:
+ * [=]  Model Name v               [New Chat]  (R)
+ */
 @Composable
-private fun RoxyHeaderBar(
+private fun MinimalTopBar(
     displayModel: DisplayModelOption,
-    hasMessages: Boolean,
+    onOpenMenu: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onClear: () -> Unit,
+    onNewChat: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(RoxyPalette.PureBlack)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier.weight(1f)
         ) {
-            // Left: Pure Purple monogram tile + Pure White Roxy title
+            // Minimalist 2-line hamburger icon
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenMenu),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DragHandle,
+                    contentDescription = "Меню",
+                    tint = RoxyPalette.PureWhite,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            // Tappable Model Name + Chevron
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onOpenModelPicker
-                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onOpenModelPicker)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(RoxyPalette.PurePurple),
-                    contentAlignment = Alignment.Center
+                Text(
+                    text = displayModel.name,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = RoxyPalette.PureWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Выбрать модель",
+                    tint = RoxyPalette.White60,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Quick New Chat compose icon
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onNewChat),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Новый чат",
+                    tint = RoxyPalette.PureWhite,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            // Circular Avatar Button -> Opens Settings
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(RoxyPalette.ElevatedBlack)
+                    .border(1.5.dp, RoxyPalette.PurePurple, CircleShape)
+                    .clickable(onClick = onOpenSettings),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "R",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = RoxyPalette.PureWhite
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Centered "Чат" / "Задача" pill row directly above the input dock (matching 33995.jpg).
+ */
+@Composable
+private fun ModeSelectorRow(
+    selectedMode: WorkMode,
+    onSelectMode: (WorkMode) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        WorkMode.entries.forEach { mode ->
+            val isSelected = mode == selectedMode
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        if (isSelected) RoxyPalette.ElevatedBlack else RoxyPalette.PureBlack.copy(alpha = 0f)
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (isSelected) RoxyPalette.White16 else RoxyPalette.PureBlack.copy(alpha = 0f),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .clickable { onSelectMode(mode) }
+                    .padding(horizontal = 16.dp, vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = mode.title,
+                    fontSize = 14.sp,
+                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isSelected) RoxyPalette.PureWhite else RoxyPalette.White60
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Sleek rounded pill input dock matching 33995.jpg:
+ * [ + ]   Спросить...    [Reasoning Icon]  [Purple/White Send Circle]
+ */
+@Composable
+private fun MinimalInputBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    attachments: List<ChatAttachment>,
+    onRemoveAttachment: (ChatAttachment) -> Unit,
+    showAttachBar: Boolean,
+    onToggleAttachBar: () -> Unit,
+    onPickPhotos: () -> Unit,
+    onPickFiles: () -> Unit,
+    reasoningLevel: ReasoningLevel,
+    isLoading: Boolean,
+    onCycleReasoning: () -> Unit,
+    onSend: () -> Unit
+) {
+    val hasPayload = value.isNotBlank() || attachments.isNotEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Quick Attach Bar when "+" is tapped
+        AnimatedVisibility(visible = showAttachBar) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                RoxyPill(
+                    onClick = onPickPhotos,
+                    tone = RoxyButtonTone.BLACK,
+                    purpleBorder = true,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Image,
+                        contentDescription = null,
+                        tint = RoxyPalette.BrightPurple,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "R",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Black,
+                        text = "Фото / Галерея",
+                        style = MaterialTheme.typography.labelMedium,
                         color = RoxyPalette.PureWhite
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column {
-                    Text(
-                        text = "Roxy",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = RoxyPalette.PureWhite,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(RoxyPalette.BrightPurple)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = displayModel.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = RoxyPalette.White60,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Выбрать модель",
-                            tint = RoxyPalette.White60,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-            }
-
-            // Right: Clean black glass square icon tiles with crisp white icons
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnimatedVisibility(
-                    visible = hasMessages,
-                    enter = fadeIn() + scaleIn(),
-                    exit = fadeOut() + scaleOut()
-                ) {
-                    RoxyIconTile(
-                        onClick = onClear,
-                        tone = RoxyButtonTone.BLACK,
-                        size = 38.dp
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Новый чат",
-                            tint = RoxyPalette.PureWhite,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                RoxyIconTile(
-                    onClick = onOpenSettings,
+                RoxyPill(
+                    onClick = onPickFiles,
                     tone = RoxyButtonTone.BLACK,
-                    size = 38.dp
+                    purpleBorder = true,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Настройки",
+                        imageVector = Icons.Rounded.AttachFile,
+                        contentDescription = null,
                         tint = RoxyPalette.PureWhite,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Файл / Документ",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = RoxyPalette.PureWhite
                     )
                 }
             }
         }
 
-        // Crisp hairline divider
-        HorizontalDivider(
-            thickness = 1.dp,
-            color = RoxyPalette.White10
-        )
-    }
-}
-
-@Composable
-private fun RoxyWelcomeScreen(
-    displayModel: DisplayModelOption,
-    reasoningLevel: ReasoningLevel,
-    onOpenModelPicker: () -> Unit,
-    onPromptClick: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        RoxyCoreEmblem()
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        Text(
-            text = "Roxy",
-            style = MaterialTheme.typography.headlineSmall,
-            color = RoxyPalette.PureWhite,
-            fontSize = 32.sp
-        )
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Separate Black & Purple status badges
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            RoxyPill(
-                onClick = onOpenModelPicker,
-                tone = RoxyButtonTone.BLACK,
-                purpleBorder = true,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        // Pending Attachments Preview
+        if (attachments.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = displayModel.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = RoxyPalette.PureWhite
-                )
-            }
-
-            RoxyPill(
-                onClick = onOpenModelPicker,
-                tone = RoxyButtonTone.PURPLE,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Icon(
-                    imageVector = reasoningIcon(reasoningLevel),
-                    contentDescription = null,
-                    tint = RoxyPalette.PureWhite,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = reasoningLevel.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = RoxyPalette.PureWhite
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(28.dp))
-
-        // Modern 2x2 Editorial Starter Grid
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            starterCards.chunked(2).forEach { rowCards ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowCards.forEach { card ->
-                        StarterGridTile(
-                            card = card,
-                            onClick = { onPromptClick(card.prompt) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                attachments.forEach { att ->
+                    AttachmentPreviewChip(
+                        attachment = att,
+                        onRemove = { onRemoveAttachment(att) }
+                    )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun StarterGridTile(
-    card: StarterCard,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed = interactionSource.collectIsPressedAsState().value
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "card_scale"
-    )
-
-    RoxyGlassCard(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick
-            ),
-        cornerRadius = 18.dp,
-        fillColor = RoxyPalette.SurfaceBlack,
-        purpleOutline = false,
-        contentPadding = PaddingValues(14.dp)
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        // Main rounded capsule input bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(32.dp))
+                .background(RoxyPalette.ElevatedBlack)
+                .border(
+                    width = 1.dp,
+                    color = if (hasPayload || showAttachBar) RoxyPalette.PurePurple else RoxyPalette.White10,
+                    shape = RoundedCornerShape(32.dp)
+                )
+                .padding(start = 10.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
+            // Left "+" attach button
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(RoxyPalette.ElevatedBlack)
-                    .border(1.dp, RoxyPalette.PurePurple, RoundedCornerShape(10.dp)),
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onToggleAttachBar),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = card.icon,
-                    contentDescription = null,
-                    tint = RoxyPalette.BrightPurple,
-                    modifier = Modifier.size(17.dp)
+                    imageVector = if (showAttachBar) Icons.Rounded.Close else Icons.Rounded.Add,
+                    contentDescription = "Прикрепить",
+                    tint = RoxyPalette.PureWhite,
+                    modifier = Modifier.size(24.dp)
                 )
             }
 
-            Text(
-                text = card.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = RoxyPalette.PureWhite,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Spacer(modifier = Modifier.width(6.dp))
 
+            // Text input field
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp, max = 120.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = "Спросить...",
+                        fontSize = 17.sp,
+                        color = RoxyPalette.White60
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.fillMaxWidth(),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        color = RoxyPalette.PureWhite
+                    ),
+                    cursorBrush = SolidColor(RoxyPalette.BrightPurple),
+                    maxLines = 5
+                )
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Quick Reasoning Level icon button (cycles Fast -> Balanced -> Deep -> Ultra)
+            val isDeep = reasoningLevel == ReasoningLevel.DEEP || reasoningLevel == ReasoningLevel.ULTRA
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onCycleReasoning),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = reasoningIcon(reasoningLevel),
+                    contentDescription = "Уровень рассуждения: ${reasoningLevel.title}",
+                    tint = if (isDeep) RoxyPalette.BrightPurple else RoxyPalette.White80,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(4.dp))
+
+            // Right circular Purple/White Send CTA (matching the circular right button in 33995.jpg)
+            val canSend = hasPayload && !isLoading
+            RoxyIconTile(
+                onClick = onSend,
+                enabled = canSend,
+                tone = when {
+                    isLoading -> RoxyButtonTone.PURPLE
+                    canSend -> RoxyButtonTone.WHITE
+                    else -> RoxyButtonTone.PURPLE
+                },
+                shape = CircleShape,
+                size = 42.dp
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = RoxyPalette.PureWhite
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "Отправить",
+                        tint = if (canSend) RoxyPalette.PureBlack else RoxyPalette.PureWhite,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Full-Screen Minimalist Menu matching 33994.jpg:
+ * Top: Roxy   [Search] [X]
+ * Actions: Новый чат / Модели / Настройки
+ * Section: Все  + list of chats with rounded active highlight
+ * Footer: (R) Roxy AI / PRO    [Gear]
+ */
+@Composable
+private fun FullScreenRoxyMenu(
+    chats: List<ChatSession>,
+    activeChatId: String,
+    activeModel: DisplayModelOption,
+    onNewChat: () -> Unit,
+    onSelectChat: (String) -> Unit,
+    onDeleteChat: (String) -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var isSearching by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredChats = remember(chats.toList(), searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) chats.toList()
+        else chats.filter { session ->
+            session.title.lowercase().contains(q) ||
+                session.messages.any { it.content.lowercase().contains(q) }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(RoxyPalette.PureBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp)
+    ) {
+        // Top header row: Title + Search + Close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (isSearching) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(RoxyPalette.ElevatedBlack)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Поиск по чатам...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = RoxyPalette.White60
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = RoxyPalette.PureWhite),
+                        cursorBrush = SolidColor(RoxyPalette.BrightPurple)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                IconButton(onClick = {
+                    searchQuery = ""
+                    isSearching = false
+                }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Закрыть поиск",
+                        tint = RoxyPalette.PureWhite
+                    )
+                }
+            } else {
+                Text(
+                    text = "Roxy",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = RoxyPalette.PureWhite
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IconButton(onClick = { isSearching = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Поиск",
+                            tint = RoxyPalette.PureWhite,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Закрыть",
+                            tint = RoxyPalette.PureWhite,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // Clean vertical menu actions matching 33994.jpg
+        MenuActionRow(
+            icon = Icons.Rounded.Edit,
+            label = "Новый чат",
+            onClick = onNewChat
+        )
+        MenuActionRow(
+            icon = Icons.Rounded.AutoAwesome,
+            label = "Модели (${activeModel.name})",
+            onClick = onOpenModels
+        )
+        MenuActionRow(
+            icon = Icons.Rounded.Tune,
+            label = "Настройки API и характера",
+            onClick = onOpenSettings
+        )
+
+        Spacer(modifier = Modifier.height(22.dp))
+
+        // Section header "Все"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
-                text = card.prompt,
-                style = MaterialTheme.typography.labelMedium,
-                color = RoxyPalette.White60,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                lineHeight = 16.sp
+                text = "Все",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = RoxyPalette.White60
+            )
+            Text(
+                text = "${filteredChats.size}",
+                fontSize = 13.sp,
+                color = RoxyPalette.White35
             )
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        // Chat list matching 33994.jpg (rounded pill highlight for active chat)
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(items = filteredChats, key = { it.id }) { session ->
+                val isActive = session.id == activeChatId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(
+                            if (isActive) RoxyPalette.ElevatedBlack else RoxyPalette.PureBlack
+                        )
+                        .clickable { onSelectChat(session.id) }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = session.title,
+                        fontSize = 16.sp,
+                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                        color = if (isActive) RoxyPalette.PureWhite else RoxyPalette.White80,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "Удалить чат",
+                        tint = RoxyPalette.White35,
+                        modifier = Modifier
+                            .size(19.dp)
+                            .clickable { onDeleteChat(session.id) }
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Bottom Profile / Settings Footer matching 33994.jpg
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clickable(onClick = onOpenSettings)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(RoxyPalette.ElevatedBlack)
+                        .border(2.dp, RoxyPalette.PurePurple, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "R",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = RoxyPalette.PureWhite
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Roxy AI",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = RoxyPalette.PureWhite
+                    )
+                    Text(
+                        text = "PRO",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = RoxyPalette.White60
+                    )
+                }
+            }
+
+            IconButton(onClick = onOpenSettings) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Настройки",
+                    tint = RoxyPalette.White80,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = RoxyPalette.PureWhite,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = label,
+            fontSize = 16.sp,
+            color = RoxyPalette.PureWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -612,65 +1156,66 @@ private fun RoxyMessageItem(
         }
     }
 
-    var appeared by remember(message.id) { mutableStateOf(false) }
-    LaunchedEffect(message.id) { appeared = true }
-
-    val animProgress by animateFloatAsState(
-        targetValue = if (appeared) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "msg_enter"
-    )
-
     val isUser = message.role == "user"
     val isError = message.role == "error"
 
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                alpha = animProgress.coerceIn(0f, 1f)
-                translationY = (1f - animProgress) * 24f
-            },
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
     ) {
         if (isUser) {
-            // Solid Pure Purple user message bubble with Pure White text (zero gradients, zero red)
             val shape = RoundedCornerShape(
                 topStart = 20.dp,
                 topEnd = 20.dp,
                 bottomStart = 20.dp,
                 bottomEnd = 6.dp
             )
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 305.dp)
-                    .clip(shape)
-                    .background(RoxyPalette.PurePurple)
-                    .border(1.dp, RoxyPalette.BrightPurple, shape)
-                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            Column(
+                modifier = Modifier.widthIn(max = 305.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SelectionContainer {
-                    Text(
-                        text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = RoxyPalette.PureWhite
-                    )
+                if (message.attachments.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        message.attachments.forEach { att ->
+                            AttachmentPreviewChip(attachment = att)
+                        }
+                    }
+                }
+
+                if (message.content.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(shape)
+                            .background(RoxyPalette.PurePurple)
+                            .border(1.dp, RoxyPalette.BrightPurple, shape)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = message.content,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = RoxyPalette.PureWhite
+                            )
+                        }
+                    }
                 }
             }
         } else {
-            // Roxy or Error card: Pure Black elevated glass card with distinct purple or white border
+            val senderName = if (isError) "ОШИБКА" else message.modelTag.ifBlank { "Roxy" }
+            val senderInitial = message.modelInitial.ifBlank { "R" }
+
             RoxyGlassCard(
-                modifier = Modifier.fillMaxWidth(0.95f),
+                modifier = Modifier.fillMaxWidth(0.96f),
                 cornerRadius = 20.dp,
                 fillColor = RoxyPalette.SurfaceBlack,
                 purpleOutline = !isError,
                 contentPadding = PaddingValues(16.dp)
             ) {
                 Column {
-                    // Header line
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -696,7 +1241,7 @@ private fun RoxyMessageItem(
                                     )
                                 } else {
                                     Text(
-                                        text = "R",
+                                        text = senderInitial,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Black,
                                         color = RoxyPalette.PureWhite
@@ -707,23 +1252,18 @@ private fun RoxyMessageItem(
                             Spacer(modifier = Modifier.width(8.dp))
 
                             Text(
-                                text = if (isError) "ОШИБКА" else "Roxy",
+                                text = senderName,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = RoxyPalette.PureWhite,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
 
-                            if (!isError && message.modelTag.isNotBlank()) {
+                            if (!isError && message.reasoningTag.isNotBlank()) {
                                 Spacer(modifier = Modifier.width(8.dp))
-                                val meta = buildString {
-                                    append(message.modelTag)
-                                    if (message.reasoningTag.isNotBlank()) {
-                                        append(" • ")
-                                        append(message.reasoningTag)
-                                    }
-                                }
                                 Text(
-                                    text = meta,
+                                    text = "• ${message.reasoningTag}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = RoxyPalette.White60,
                                     maxLines = 1,
@@ -745,7 +1285,6 @@ private fun RoxyMessageItem(
                         )
                     }
 
-                    // Collapsible Reasoning / Thought block (pure black + purple accent rail + white text)
                     if (!isError && message.thought.isNotBlank()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Column(
@@ -771,7 +1310,7 @@ private fun RoxyMessageItem(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "Ход мыслей Roxy",
+                                        text = "Ход мыслей",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = RoxyPalette.PureWhite
                                     )
@@ -814,14 +1353,15 @@ private fun RoxyMessageItem(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    SelectionContainer {
-                        Text(
-                            text = message.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (isError) RoxyPalette.White80 else RoxyPalette.PureWhite
-                        )
+                    if (message.content.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SelectionContainer {
+                            Text(
+                                text = message.content,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isError) RoxyPalette.White80 else RoxyPalette.PureWhite
+                            )
+                        }
                     }
                 }
             }
@@ -829,152 +1369,6 @@ private fun RoxyMessageItem(
     }
 }
 
-@Composable
-private fun RoxyComposerDock(
-    value: String,
-    onValueChange: (String) -> Unit,
-    displayModel: DisplayModelOption,
-    reasoningLevel: ReasoningLevel,
-    isLoading: Boolean,
-    onOpenModelPicker: () -> Unit,
-    onCycleReasoning: () -> Unit,
-    onSend: () -> Unit
-) {
-    val hasText = value.isNotBlank()
-
-    RoxyGlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        cornerRadius = 24.dp,
-        fillColor = RoxyPalette.SurfaceBlack,
-        purpleOutline = hasText,
-        contentPadding = PaddingValues(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 10.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // Text input line
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 36.dp, max = 120.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = "Спроси у Roxy...",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = RoxyPalette.White35
-                    )
-                }
-
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(
-                        color = RoxyPalette.PureWhite
-                    ),
-                    cursorBrush = SolidColor(RoxyPalette.BrightPurple),
-                    maxLines = 5
-                )
-            }
-
-            // Bottom composer toolbar: Model pill + Reasoning pill + High-contrast White Send CTA
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    RoxyPill(
-                        onClick = onOpenModelPicker,
-                        tone = RoxyButtonTone.BLACK,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = RoxyPalette.BrightPurple,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = displayModel.name,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RoxyPalette.PureWhite,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    val isDeepMode = reasoningLevel == ReasoningLevel.DEEP ||
-                        reasoningLevel == ReasoningLevel.ULTRA
-                    RoxyPill(
-                        onClick = onCycleReasoning,
-                        tone = if (isDeepMode) RoxyButtonTone.PURPLE else RoxyButtonTone.BLACK,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = reasoningIcon(reasoningLevel),
-                            contentDescription = null,
-                            tint = if (isDeepMode) RoxyPalette.PureWhite else RoxyPalette.BrightPurple,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = reasoningLevel.title,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = RoxyPalette.PureWhite,
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                val canSend = hasText && !isLoading
-                RoxyIconTile(
-                    onClick = onSend,
-                    enabled = canSend,
-                    tone = when {
-                        isLoading -> RoxyButtonTone.PURPLE
-                        canSend -> RoxyButtonTone.WHITE
-                        else -> RoxyButtonTone.BLACK
-                    },
-                    shape = CircleShape,
-                    size = 40.dp
-                ) {
-                    if (isLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = RoxyPalette.PureWhite
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = "Отправить",
-                            tint = if (canSend) RoxyPalette.PureBlack else RoxyPalette.White35,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Modern OLED Bottom Sheet for selecting fake AI models & Reasoning Levels.
- */
 @Composable
 private fun RoxyModelSheet(
     selectedModelId: String,
@@ -1014,7 +1408,6 @@ private fun RoxyModelSheet(
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Drag handle
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
@@ -1024,7 +1417,6 @@ private fun RoxyModelSheet(
                     .background(RoxyPalette.White35)
             )
 
-            // Sheet title row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1032,12 +1424,12 @@ private fun RoxyModelSheet(
             ) {
                 Column {
                     Text(
-                        text = "Интеллект Roxy",
+                        text = "Выбор модели",
                         style = MaterialTheme.typography.titleLarge,
                         color = RoxyPalette.PureWhite
                     )
                     Text(
-                        text = "Модель и уровень рассуждения",
+                        text = "Личность модели и уровень рассуждения",
                         style = MaterialTheme.typography.labelMedium,
                         color = RoxyPalette.White60
                     )
@@ -1057,7 +1449,6 @@ private fun RoxyModelSheet(
                 }
             }
 
-            // Reasoning Level 4-option segmented selector
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "УРОВЕНЬ РАССУЖДЕНИЯ",
@@ -1106,7 +1497,6 @@ private fun RoxyModelSheet(
 
             HorizontalDivider(thickness = 1.dp, color = RoxyPalette.White10)
 
-            // Fake Models List
             Text(
                 text = "МОДЕЛЬ НЕЙРОСЕТИ",
                 style = MaterialTheme.typography.labelSmall,
@@ -1192,7 +1582,6 @@ private fun RoxyModelSheet(
                 }
             }
 
-            // High-contrast Pure White CTA button with Pure Black text
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1213,13 +1602,10 @@ private fun RoxyModelSheet(
     }
 }
 
-/**
- * Modern OLED Bottom Sheet for API Engine Settings (pre-configured with built-in Gemini key).
- */
 @Composable
 private fun RoxySettingsSheet(
     initialSettings: ApiSettings,
-    onResetDefaults: () -> Unit,
+    onResetEngineOnly: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (ApiSettings) -> Unit
 ) {
@@ -1277,12 +1663,12 @@ private fun RoxySettingsSheet(
             ) {
                 Column {
                     Text(
-                        text = "Настройки Roxy",
+                        text = "Настройки",
                         style = MaterialTheme.typography.titleLarge,
                         color = RoxyPalette.PureWhite
                     )
                     Text(
-                        text = "API-ключ Gemini уже встроен",
+                        text = "API-движок и характер (ключ сохраняется)",
                         style = MaterialTheme.typography.labelMedium,
                         color = RoxyPalette.BrightPurple
                     )
@@ -1302,7 +1688,6 @@ private fun RoxySettingsSheet(
                 }
             }
 
-            // Backend provider presets
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1315,9 +1700,6 @@ private fun RoxySettingsSheet(
                         onClick = {
                             apiUrl = preset.url
                             realModel = preset.model
-                            if (preset.url == AiRepository.DEFAULT_URL) {
-                                apiKey = AiRepository.DEFAULT_API_KEY
-                            }
                         },
                         tone = if (isSelected) RoxyButtonTone.PURPLE else RoxyButtonTone.BLACK,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp)
@@ -1335,7 +1717,7 @@ private fun RoxySettingsSheet(
                 value = apiKey,
                 onValueChange = { apiKey = it },
                 label = "API Key",
-                placeholder = "Встроенный ключ Gemini",
+                placeholder = "Вставь рабочий ключ (из Google AI Studio)",
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showKey = !showKey }) {
@@ -1365,13 +1747,12 @@ private fun RoxySettingsSheet(
             RoxyTextField(
                 value = systemPrompt,
                 onValueChange = { systemPrompt = it },
-                label = "Характер Roxy",
+                label = "Характер ИИ",
                 placeholder = AiRepository.DEFAULT_SYSTEM_PROMPT,
                 singleLine = false,
                 maxLines = 3
             )
 
-            // Action buttons row: Reset (Black+White) + Save (Pure Purple)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -1383,11 +1764,11 @@ private fun RoxySettingsSheet(
                         .clip(RoundedCornerShape(16.dp))
                         .background(RoxyPalette.PureBlack)
                         .border(1.dp, RoxyPalette.White16, RoundedCornerShape(16.dp))
-                        .clickable(onClick = onResetDefaults),
+                        .clickable(onClick = onResetEngineOnly),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = "Сбросить",
+                        text = "Сброс URL",
                         style = MaterialTheme.typography.titleMedium,
                         color = RoxyPalette.PureWhite
                     )

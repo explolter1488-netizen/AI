@@ -9,20 +9,14 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-/**
- * Strict 3-color minimalist OLED palette:
- * - Pure Black & neutral dark blacks
- * - Pure Violet Purple (zero red/pink cast)
- * - Pure White (with clean opacity steps for hierarchy & glass hairlines)
- */
 object RoxyPalette {
     // Blacks
     val PureBlack = Color(0xFF000000)
-    val SurfaceBlack = Color(0xFF0A0A0A)
-    val ElevatedBlack = Color(0xFF141414)
-    val SubtleBlack = Color(0xFF1E1E1E)
+    val SurfaceBlack = Color(0xFF0B0B0B)
+    val ElevatedBlack = Color(0xFF151515)
+    val SubtleBlack = Color(0xFF1F1F1F)
 
-    // Purples (strictly pure violet, no red/pink)
+    // Purples (strictly pure violet, zero red)
     val PurePurple = Color(0xFF7C3AED)
     val BrightPurple = Color(0xFF8B5CF6)
     val DeepPurple = Color(0xFF4C1D95)
@@ -63,18 +57,18 @@ private val RoxyDarkColorScheme = darkColorScheme(
 
 private val RoxyTypography = Typography(
     headlineSmall = TextStyle(
-        fontSize = 26.sp,
-        fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.6).sp
+        fontSize = 28.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = (-0.5).sp
     ),
     titleLarge = TextStyle(
-        fontSize = 20.sp,
+        fontSize = 21.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = (-0.4).sp
+        letterSpacing = (-0.3).sp
     ),
     titleMedium = TextStyle(
-        fontSize = 15.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Medium,
         letterSpacing = (-0.1).sp
     ),
     bodyLarge = TextStyle(
@@ -95,7 +89,7 @@ private val RoxyTypography = Typography(
     labelSmall = TextStyle(
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
-        letterSpacing = 0.4.sp
+        letterSpacing = 0.3.sp
     )
 )
 

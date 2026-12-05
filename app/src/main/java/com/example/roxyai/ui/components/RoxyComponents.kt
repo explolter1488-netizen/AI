@@ -1,7 +1,9 @@
 package com.example.roxyai.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,10 +12,15 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,22 +29,104 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.roxyai.data.ChatAttachment
 import com.example.roxyai.ui.theme.RoxyPalette
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
- * Pure OLED black surface panel with sleek monochrome liquid-glass edge shine.
- * Colors stay strictly separate: pure black fill, crisp white hairline (or pure purple when highlighted).
+ * Pure OLED black background with a subtle bottom violet ambient glow (like the reference layout,
+ * strictly in Black + Purple).
  */
+@Composable
+fun RoxyAmbientBackdrop(modifier: Modifier = Modifier) {
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .background(RoxyPalette.PureBlack)
+    ) {
+        val center = Offset(size.width * 0.5f, size.height * 0.96f)
+        val radius = size.width * 0.95f
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    RoxyPalette.DeepPurple.copy(alpha = 0.42f),
+                    RoxyPalette.PureBlack
+                ),
+                center = center,
+                radius = radius
+            ),
+            radius = radius,
+            center = center
+        )
+    }
+}
+
+/**
+ * Clean 4-point star emblem in Pure Purple & Pure White with gentle breathing animation.
+ */
+@Composable
+fun RoxySparkleEmblem(modifier: Modifier = Modifier) {
+    val infinite = rememberInfiniteTransition(label = "sparkle_breath")
+    val scale by infinite.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scale"
+    )
+
+    Canvas(
+        modifier = modifier
+            .size(54.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        val c = center
+        val r = size.minDimension / 2f
+
+        val starPath = Path().apply {
+            moveTo(c.x, c.y - r)
+            quadraticTo(c.x, c.y, c.x + r, c.y)
+            quadraticTo(c.x, c.y, c.x, c.y + r)
+            quadraticTo(c.x, c.y, c.x - r, c.y)
+            quadraticTo(c.x, c.y, c.x, c.y - r)
+            close()
+        }
+
+        drawPath(path = starPath, color = RoxyPalette.PurePurple)
+
+        // Crisp inner white star highlight
+        val innerR = r * 0.42f
+        val innerPath = Path().apply {
+            moveTo(c.x, c.y - innerR)
+            quadraticTo(c.x, c.y, c.x + innerR, c.y)
+            quadraticTo(c.x, c.y, c.x, c.y + innerR)
+            quadraticTo(c.x, c.y, c.x - innerR, c.y)
+            quadraticTo(c.x, c.y, c.x, c.y - innerR)
+            close()
+        }
+        drawPath(path = innerPath, color = RoxyPalette.PureWhite)
+    }
+}
+
 @Composable
 fun RoxyGlassCard(
     modifier: Modifier = Modifier,
@@ -57,11 +146,10 @@ fun RoxyGlassCard(
             .drawWithContent {
                 drawContent()
                 val rPx = cornerRadius.toPx()
-                // Crisp subtle top white specular glass highlight line
                 drawRoundRect(
                     color = RoxyPalette.White06,
                     cornerRadius = CornerRadius(rPx, rPx),
-                    size = Size(size.width, size.height * 0.32f)
+                    size = Size(size.width, size.height * 0.30f)
                 )
             }
             .border(width = 1.dp, color = borderColor, shape = shape)
@@ -70,10 +158,6 @@ fun RoxyGlassCard(
     )
 }
 
-/**
- * Spring-animated square-rounded or circular icon button.
- * Variant controls whether it uses pure black, pure purple, or pure white independently.
- */
 enum class RoxyButtonTone {
     BLACK,
     PURPLE,
@@ -86,7 +170,7 @@ fun RoxyIconTile(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     tone: RoxyButtonTone = RoxyButtonTone.BLACK,
-    shape: Shape = RoundedCornerShape(14.dp),
+    shape: Shape = CircleShape,
     size: Dp = 40.dp,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -138,9 +222,6 @@ fun RoxyIconTile(
     )
 }
 
-/**
- * Spring-animated pill button. Uses solid Black, solid Purple, or solid White separately.
- */
 @Composable
 fun RoxyPill(
     onClick: () -> Unit,
@@ -148,7 +229,7 @@ fun RoxyPill(
     tone: RoxyButtonTone = RoxyButtonTone.BLACK,
     purpleBorder: Boolean = false,
     shape: Shape = RoundedCornerShape(50),
-    contentPadding: PaddingValues = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
     content: @Composable RowScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -196,100 +277,6 @@ fun RoxyPill(
     )
 }
 
-/**
- * Minimalist geometric animated Roxy Core Emblem for the pure black welcome screen:
- * Concentric pulsing purple orbit rings + orbiting white dot + sharp white 4-point star center.
- */
-@Composable
-fun RoxyCoreEmblem(modifier: Modifier = Modifier) {
-    val infinite = rememberInfiniteTransition(label = "roxy_core")
-
-    val orbitAngle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orbit"
-    )
-
-    val ringPulse by infinite.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
-    Canvas(modifier = modifier.size(112.dp)) {
-        val c = center
-        val r = size.minDimension / 2f
-
-        // Outer subtle white hairline ring
-        drawCircle(
-            color = RoxyPalette.White16,
-            radius = r * 0.96f * ringPulse,
-            center = c,
-            style = Stroke(width = 1.dp.toPx())
-        )
-
-        // Middle crisp purple ring
-        drawCircle(
-            color = RoxyPalette.PurePurple,
-            radius = r * 0.72f,
-            center = c,
-            style = Stroke(width = 2.dp.toPx())
-        )
-
-        // Inner pure black disc
-        drawCircle(
-            color = RoxyPalette.PureBlack,
-            radius = r * 0.68f,
-            center = c
-        )
-
-        // Orbiting pure white satellite dot on the purple ring
-        val dotX = c.x + cos(orbitAngle) * (r * 0.72f)
-        val dotY = c.y + sin(orbitAngle) * (r * 0.72f)
-        drawCircle(
-            color = RoxyPalette.PureWhite,
-            radius = 4.dp.toPx(),
-            center = Offset(dotX, dotY)
-        )
-
-        // Opposite smaller purple satellite dot on the outer ring
-        val dot2X = c.x + cos(orbitAngle + PI.toFloat()) * (r * 0.96f * ringPulse)
-        val dot2Y = c.y + sin(orbitAngle + PI.toFloat()) * (r * 0.96f * ringPulse)
-        drawCircle(
-            color = RoxyPalette.BrightPurple,
-            radius = 3.dp.toPx(),
-            center = Offset(dot2X, dot2Y)
-        )
-
-        // Sharp pure white 4-point star in the center
-        val outer = r * 0.34f
-        val inner = r * 0.11f
-        val starPath = Path().apply {
-            moveTo(c.x, c.y - outer)
-            lineTo(c.x + inner, c.y - inner)
-            lineTo(c.x + outer, c.y)
-            lineTo(c.x + inner, c.y + inner)
-            lineTo(c.x, c.y + outer)
-            lineTo(c.x - inner, c.y + inner)
-            lineTo(c.x - outer, c.y)
-            lineTo(c.x - inner, c.y - inner)
-            close()
-        }
-        drawPath(path = starPath, color = RoxyPalette.PureWhite)
-    }
-}
-
-/**
- * Sleek animated equalizer-style thinking indicator in strictly Black, Purple, and White.
- */
 @Composable
 fun RoxyThinkingIndicator(
     statusText: String,
@@ -364,5 +351,134 @@ fun RoxyThinkingIndicator(
                 color = RoxyPalette.PureWhite
             )
         }
+    }
+}
+
+@Composable
+fun AttachmentPreviewChip(
+    attachment: ChatAttachment,
+    onRemove: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = attachment.localPath) {
+        value = if (attachment.isImage && attachment.localPath.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                try {
+                    val file = File(attachment.localPath)
+                    if (!file.exists()) return@withContext null
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        } else {
+            null
+        }
+    }
+
+    if (attachment.isImage) {
+        Box(
+            modifier = modifier
+                .size(64.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(RoxyPalette.ElevatedBlack)
+                .border(1.dp, RoxyPalette.White16, RoundedCornerShape(14.dp))
+        ) {
+            val loaded = bitmap
+            if (loaded != null) {
+                Image(
+                    bitmap = loaded,
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "IMG",
+                        fontSize = 10.sp,
+                        color = RoxyPalette.White60
+                    )
+                }
+            }
+
+            if (onRemove != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(RoxyPalette.PureBlack)
+                        .border(1.dp, RoxyPalette.PureWhite, CircleShape)
+                        .clickable(onClick = onRemove),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Удалить",
+                        tint = RoxyPalette.PureWhite,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .height(44.dp)
+                .widthIn(max = 210.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(RoxyPalette.PureBlack)
+                .border(1.dp, RoxyPalette.White16, RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Description,
+                contentDescription = null,
+                tint = RoxyPalette.BrightPurple,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = attachment.name,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = RoxyPalette.PureWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (attachment.sizeBytes > 0L) {
+                    Text(
+                        text = formatFileSize(attachment.sizeBytes),
+                        fontSize = 10.sp,
+                        color = RoxyPalette.White60
+                    )
+                }
+            }
+            if (onRemove != null) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Удалить",
+                    tint = RoxyPalette.White60,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clickable(onClick = onRemove)
+                )
+            }
+        }
+    }
+}
+
+private fun formatFileSize(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes Б"
+        bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
+        else -> String.format("%.1f МБ", bytes / (1024f * 1024f))
     }
 }
